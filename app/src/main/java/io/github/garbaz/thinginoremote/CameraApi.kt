@@ -152,6 +152,10 @@ class CameraApi(val http: Http) {
         motor("d=g&x=$dx&y=$dy")
     }
 
+    /** Stops the motors, cancelling the move they run. */
+    fun stop() {
+        motor("d=s")
+    }
 
 
     fun presets(): List<Preset> =

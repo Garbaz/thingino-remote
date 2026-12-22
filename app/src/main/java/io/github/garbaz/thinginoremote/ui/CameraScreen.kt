@@ -52,7 +52,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -78,8 +77,6 @@ import io.github.garbaz.thinginoremote.CameraController
 import io.github.garbaz.thinginoremote.Connection
 import io.github.garbaz.thinginoremote.Preset
 import io.github.garbaz.thinginoremote.Step
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 val RecordRed = Color(0xFFE53935)
 val Scrim = Color(0x99000000)
@@ -221,7 +218,11 @@ private fun PanTilt(vm: CameraController) {
             val alignment = Alignment { size, space, _ ->
                 IntOffset((space.width - size.width) * (dx + 1) / 2, (space.height - size.height) * (1 - dy) / 2)
             }
-            Arrow(dx, dy, Modifier.align(alignment)) { vm.move(dx * vm.step.steps, dy * vm.step.steps) }
+            Arrow(
+                dx, dy, Modifier.align(alignment),
+                onPress = { vm.hold(dx * vm.step.steps, dy * vm.step.steps) },
+                onRelease = vm::release,
+            )
         }
     }
 }
@@ -233,9 +234,9 @@ private val ArrowLabels = mapOf(
 
 /** Moves one step per tap; held, it keeps moving. A soft shadow keeps it visible on a bright picture. */
 @Composable
-private fun Arrow(dx: Int, dy: Int, modifier: Modifier, onStep: () -> Unit) {
-    val step by rememberUpdatedState(onStep)
-    val scope = rememberCoroutineScope()
+private fun Arrow(dx: Int, dy: Int, modifier: Modifier, onPress: () -> Unit, onRelease: () -> Unit) {
+    val press by rememberUpdatedState(onPress)
+    val release by rememberUpdatedState(onRelease)
     // The arrow points up; turned clockwise for the other directions.
     val angle = Math.toDegrees(kotlin.math.atan2(dx.toDouble(), dy.toDouble())).toFloat()
     Box(
@@ -244,16 +245,12 @@ private fun Arrow(dx: Int, dy: Int, modifier: Modifier, onStep: () -> Unit) {
             .pointerInput(Unit) {
                 awaitEachGesture {
                     awaitFirstDown()
-                    step()
-                    val repeat = scope.launch {
-                        delay(500)
-                        while (true) {
-                            step()
-                            delay(350)
-                        }
+                    press()
+                    try {
+                        waitForUpOrCancellation()
+                    } finally {
+                        release()
                     }
-                    waitForUpOrCancellation()
-                    repeat.cancel()
                 }
             },
         contentAlignment = Alignment.Center,

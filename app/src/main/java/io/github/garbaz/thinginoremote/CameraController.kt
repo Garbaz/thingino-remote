@@ -229,7 +229,50 @@ class CameraController(private val app: Application) {
         }
     }
 
-    fun move(dx: Int, dy: Int) = command("Move") { io { it.move(dx, dy) } }
+    private var held = false
+    private var repeating = false
+
+    /**
+     * Moves by [dx], [dy] steps, and while held (until [release]) again each time the camera stands still,
+     * so no move ever waits behind another. Releasing stops a repeated move at once; the first runs to its
+     * end, so a tap is one whole step.
+     */
+    fun hold(dx: Int, dy: Int) {
+        if (busy) return
+        held = true
+        command("Move") { api ->
+            try {
+                var repeat = false
+                do {
+                    io { api.move(dx, dy) }
+                    // A release while this move was on its way may have sent its stop before it.
+                    if (repeat && !held) io { api.stop() }
+                    do {
+                        val at = io { api.position() }
+                        if (this.api === api) position = at
+                    } while (at.moving)
+                    repeat = held
+                    repeating = repeat
+                } while (held)
+            } finally {
+                repeating = false
+            }
+        }
+    }
+
+    fun release() {
+        held = false
+        if (!repeating) return
+        repeating = false
+        val api = api ?: return
+        scope.launch {
+            try {
+                io { api.stop() }
+            } catch (e: IOException) {
+                message = "Stop: ${describe(e)}"
+            }
+        }
+    }
 
     fun goToPreset(preset: Preset) = command("Go to ${preset.name}") { io { it.goToPreset(preset.id) } }
 
