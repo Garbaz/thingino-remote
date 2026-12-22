@@ -286,8 +286,10 @@ class CameraController(private val app: Application) {
 
     /**
      * Turns the camera at [x], [y] (+y is up) of its motor speed, each -1 to 1, until called with both
-     * zero. The continuous move is sent again at half its lease, and at once when the direction changes,
-     * one request at a time; should the app stop sending, the camera stops by itself.
+     * zero. The continuous move is sent again [RENEW_MS] after the camera answered, and at once when the
+     * direction changes, one request at a time; should the app stop sending, the camera stops by itself
+     * when the lease runs out. The lease is long because the camera may take a second to answer, and the
+     * motors stop whenever it runs out before the next request arrives.
      */
     fun drive(x: Float, y: Float) {
         driveX = x
@@ -305,7 +307,7 @@ class CameraController(private val app: Application) {
                 previousStop?.join()
                 while (true) {
                     io { api.continuous(driveX, driveY, LEASE_MS) }
-                    withTimeoutOrNull(LEASE_MS / 2L) { driveChanged.receive() }
+                    withTimeoutOrNull(RENEW_MS) { driveChanged.receive() }
                 }
             } catch (e: IOException) {
                 message = "Move: ${describe(e)}"
@@ -530,7 +532,8 @@ class CameraController(private val app: Application) {
     companion object {
         private const val TAG = "CameraController"
         private const val STATE_INTERVAL_MS = 5_000L
-        private const val LEASE_MS = 500
+        private const val LEASE_MS = 2_000
+        private const val RENEW_MS = 250L
         private const val MAX_DEPTH = 8
         const val DEFAULT_MOUNT = "/mnt/mmcblk0p1"
         const val DOWNLOAD_FOLDER = "Thingino"
