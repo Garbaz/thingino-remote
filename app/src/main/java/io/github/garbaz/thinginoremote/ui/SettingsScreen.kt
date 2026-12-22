@@ -77,6 +77,8 @@ import com.mikepenz.aboutlibraries.ui.compose.variant.LibraryDetailMode
 import io.github.garbaz.thinginoremote.CameraController
 import io.github.garbaz.thinginoremote.Connection
 import io.github.garbaz.thinginoremote.LocalNetwork
+import io.github.garbaz.thinginoremote.MotorParams
+import io.github.garbaz.thinginoremote.PanControl
 import io.github.garbaz.thinginoremote.R
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
@@ -103,6 +105,7 @@ fun SettingsScreen(vm: CameraController, onBack: () -> Unit) {
                     vm.recorder?.optJSONObject("video")?.let { RecordingSection(vm, it) }
                     vm.config?.let { ImageSection(vm, it) }
                 }
+                vm.motors?.let { PanTiltSection(vm, it) }
             }
             About(onLicenses = { showLicenses = true })
         }
@@ -298,6 +301,21 @@ private fun ImageSection(vm: CameraController, config: JSONObject) {
                 selected = image.optInt("anti_flicker"),
                 label = { listOf("Off", "50 Hz", "60 Hz")[it] },
             ) { patch("anti_flicker", it) }
+        },
+    )
+}
+
+@Composable
+private fun PanTiltSection(vm: CameraController, motors: MotorParams) {
+    Section("Pan and tilt")
+    Setting(
+        "Preview controls",
+        "Drag turns the camera while a finger drags on the picture, faster the longer the arrow. " +
+            "It needs a camera whose motors turn continuously (thingino-motors v2).",
+        below = {
+            CompositionLocalProvider(LocalEnabled provides motors.continuous) {
+                Choice(PanControl.entries, vm.panControlNow, { it.name }) { vm.changePanControl(it) }
+            }
         },
     )
 }

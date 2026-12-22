@@ -27,6 +27,11 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("newestFirst", true)
         set(v) = prefs.edit { putBoolean("newestFirst", v) }
 
+    /** How the picture pans and tilts the camera, where the camera can do both. */
+    var panControl: PanControl
+        get() = PanControl.entries.firstOrNull { it.name == prefs.getString("panControl", null) } ?: PanControl.Drag
+        set(v) = prefs.edit { putString("panControl", v.name) }
+
     /** How far an arrow moves the camera per tap. */
     var step: Step
         get() = Step.entries.firstOrNull { it.name == prefs.getString("step", null) } ?: Step.Fine

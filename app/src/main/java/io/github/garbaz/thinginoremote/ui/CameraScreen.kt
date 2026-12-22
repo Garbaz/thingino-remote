@@ -1,6 +1,7 @@
 package io.github.garbaz.thinginoremote.ui
 
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -8,6 +9,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -59,7 +62,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -75,8 +81,11 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import io.github.garbaz.thinginoremote.CameraController
 import io.github.garbaz.thinginoremote.Connection
+import io.github.garbaz.thinginoremote.PanControl
 import io.github.garbaz.thinginoremote.Preset
 import io.github.garbaz.thinginoremote.Step
+import kotlin.math.cos
+import kotlin.math.sin
 
 val RecordRed = Color(0xFFE53935)
 val Scrim = Color(0x99000000)
@@ -107,7 +116,12 @@ fun CameraScreen(vm: CameraController, onRecordings: () -> Unit, onSettings: () 
         Box(Modifier.align(Alignment.Center).aspectRatio(aspect)) {
             val showPreview = vm.visible && connected
             LivePreview(if (showPreview) vm.previewUri else null, Modifier.fillMaxSize())
-            if (connected && vm.motors != null) PanTilt(vm)
+            if (connected && vm.motors != null) {
+                when (vm.panControlNow) {
+                    PanControl.Arrows -> PanTilt(vm)
+                    PanControl.Drag -> Drive(vm, Modifier.fillMaxSize())
+                }
+            }
         }
 
         Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(12.dp)) {
@@ -123,7 +137,7 @@ fun CameraScreen(vm: CameraController, onRecordings: () -> Unit, onSettings: () 
                 ) {
                     RecordButton(vm)
                     Presets(vm)
-                    StepChoice(vm)
+                    if (vm.panControlNow == PanControl.Arrows) StepChoice(vm)
                 }
             } else {
                 // Both sides equally wide keep the record button in the middle.
@@ -134,7 +148,9 @@ fun CameraScreen(vm: CameraController, onRecordings: () -> Unit, onSettings: () 
                 ) {
                     Box(Modifier.width(PresetsWidth), contentAlignment = Alignment.Center) { Presets(vm) }
                     RecordButton(vm)
-                    Box(Modifier.width(PresetsWidth), contentAlignment = Alignment.Center) { StepChoice(vm) }
+                    Box(Modifier.width(PresetsWidth), contentAlignment = Alignment.Center) {
+                        if (vm.panControlNow == PanControl.Arrows) StepChoice(vm)
+                    }
                 }
             }
             SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 120.dp))
@@ -205,6 +221,68 @@ private fun Status(vm: CameraController, onSettings: () -> Unit, modifier: Modif
 fun RoundIcon(icon: ImageVector, label: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
     IconButton(onClick = onClick, enabled = enabled, modifier = modifier.clip(CircleShape).background(Scrim)) {
         Icon(icon, contentDescription = label, tint = if (enabled) Color.White else Color.Gray)
+    }
+}
+
+/**
+ * Pans and tilts while a finger drags on the picture: in the direction of the arrow from where it went
+ * down to where it is, faster the longer the arrow, up to the motor speed at half the picture's height.
+ */
+@Composable
+private fun Drive(vm: CameraController, modifier: Modifier) {
+    var start by remember { mutableStateOf<Offset?>(null) }
+    var end by remember { mutableStateOf(Offset.Zero) }
+    Canvas(
+        modifier.pointerInput(vm) {
+            fun send() {
+                val v = (end - (start ?: return)) / (minOf(size.width, size.height) / 2f)
+                val length = v.getDistance()
+                val scaled = if (length > 1f) v / length else v
+                // Screen y grows downwards, the camera's upwards.
+                vm.drive(scaled.x, -scaled.y)
+            }
+            awaitEachGesture {
+                val down = awaitFirstDown()
+                // Moved past the touch slop, it is a drag; the arrow still starts where the finger went down.
+                val moved = awaitTouchSlopOrCancellation(down.id) { change, _ -> change.consume() }
+                    ?: return@awaitEachGesture
+                start = down.position
+                end = moved.position
+                try {
+                    send()
+                    drag(moved.id) { change ->
+                        change.consume()
+                        end = change.position
+                        send()
+                    }
+                } finally {
+                    // Also when the gesture is cut off, as by leaving the screen mid-drag.
+                    start = null
+                    vm.drive(0f, 0f)
+                }
+            }
+        },
+    ) {
+        val from = start ?: return@Canvas
+        // A soft shadow under the white keeps the arrow visible on a bright picture.
+        drawArrow(from, end, Color.Black.copy(alpha = 0.4f), 8.dp.toPx())
+        drawArrow(from, end, Color.White, 4.dp.toPx())
+    }
+}
+
+private fun DrawScope.drawArrow(from: Offset, to: Offset, color: Color, width: Float) {
+    drawCircle(color, radius = width * 1.5f, center = from)
+    drawLine(color, from, to, width, StrokeCap.Round)
+    val length = (to - from).getDistance()
+    if (length < 1f) return
+    val back = (from - to) / length * 16.dp.toPx()
+    for (angle in listOf(35.0, -35.0)) {
+        val a = Math.toRadians(angle)
+        val side = Offset(
+            (back.x * cos(a) - back.y * sin(a)).toFloat(),
+            (back.x * sin(a) + back.y * cos(a)).toFloat(),
+        )
+        drawLine(color, to, to + side, width, StrokeCap.Round)
     }
 }
 

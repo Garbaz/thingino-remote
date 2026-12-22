@@ -21,9 +21,8 @@ data class CameraState(
 
 data class Position(val x: Int, val y: Int, val moving: Boolean)
 
-/** The motors' steps end to end, and the initial position the camera takes on start. */
-/** The pan and tilt range in steps. */
-data class MotorParams(val pan: Int, val tilt: Int)
+/** The pan and tilt range in steps, and whether the motors take continuous moves. */
+data class MotorParams(val pan: Int, val tilt: Int, val continuous: Boolean)
 
 data class Preset(val id: Int, val name: String, val x: Int, val y: Int)
 
@@ -138,14 +137,31 @@ class CameraApi(val http: Http) {
         return response
     }
 
-    fun motorParams(): MotorParams = json("GET", "/x/json-motor-params.cgi").toMotorParams()
-
-    private fun JSONObject.toMotorParams() = MotorParams(optInt("steps_pan"), optInt("steps_tilt"))
+    fun motorParams(): MotorParams {
+        val params = json("GET", "/x/json-motor-params.cgi")
+        // Only the newer motor daemon (thingino-motors v2) reports whether a continuous move runs.
+        val continuous = motor("d=j").getJSONObject("message").has("continuous")
+        return MotorParams(params.optInt("steps_pan"), params.optInt("steps_tilt"), continuous)
+    }
 
     fun position(): Position = motor("d=j").getJSONObject("message").run {
-        // status is "0" when the motors stand still
-        Position(optString("xpos").toInt(), optString("ypos").toInt(), optString("status") != "0")
+        if (has("busy")) {
+            Position(getInt("x"), getInt("y"), getBoolean("busy"))
+        } else {
+            // The older motor daemon: status is "0" when the motors stand still.
+            Position(optString("xpos").toInt(), optString("ypos").toInt(), optString("status") != "0")
+        }
     }
+
+    /**
+     * Turns the motors at [x], [y] (+y is up) of their speed, each -1 to 1, until [stop], the end of
+     * travel, or [leaseMs] without being sent again.
+     */
+    fun continuous(x: Float, y: Float, leaseMs: Int) {
+        motor("d=c&x=${fraction(x)}&y=${fraction(y)}&l=$leaseMs")
+    }
+
+    private fun fraction(v: Float) = String.format(java.util.Locale.ROOT, "%.2f", v.coerceIn(-1f, 1f))
 
     /** Moves by [dx], [dy] steps from where the camera is. */
     fun move(dx: Int, dy: Int) {

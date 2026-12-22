@@ -14,10 +14,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.IOException
 
@@ -89,6 +92,18 @@ class CameraController(private val app: Application) {
 
     init {
         connect()
+    }
+
+    /** The preferred way to pan and tilt; [panControlNow] is what the camera gets. */
+    var panControl by mutableStateOf(settings.panControl); private set
+
+    /** The preference where the camera takes continuous moves; arrows where it does not. */
+    val panControlNow: PanControl
+        get() = if (motors?.continuous == true) panControl else PanControl.Arrows
+
+    fun changePanControl(control: PanControl) {
+        settings.panControl = control
+        panControl = control
     }
 
     fun changeStep(step: Step) {
@@ -256,6 +271,57 @@ class CameraController(private val app: Application) {
                 } while (held)
             } finally {
                 repeating = false
+            }
+        }
+    }
+
+    private var driveX = 0f
+    private var driveY = 0f
+    private val driveChanged = Channel<Unit>(Channel.CONFLATED)
+    private var driver: Job? = null
+    private var stopping: Job? = null
+
+    /**
+     * Turns the camera at [x], [y] (+y is up) of its motor speed, each -1 to 1, until called with both
+     * zero. The continuous move is sent again at half its lease, and at once when the direction changes,
+     * one request at a time; should the app stop sending, the camera stops by itself.
+     */
+    fun drive(x: Float, y: Float) {
+        driveX = x
+        driveY = y
+        if (x == 0f && y == 0f) {
+            stopDriving()
+            return
+        }
+        driveChanged.trySend(Unit)
+        if (driver?.isActive == true) return
+        val api = api ?: return
+        val previousStop = stopping
+        driver = scope.launch {
+            try {
+                previousStop?.join()
+                while (true) {
+                    io { api.continuous(driveX, driveY, LEASE_MS) }
+                    withTimeoutOrNull(LEASE_MS / 2L) { driveChanged.receive() }
+                }
+            } catch (e: IOException) {
+                message = "Move: ${describe(e)}"
+            }
+        }
+    }
+
+    private fun stopDriving() {
+        val job = driver ?: return
+        driver = null
+        val api = api ?: return
+        stopping = scope.launch {
+            // A move still on its way would start the motors again after the stop.
+            job.cancelAndJoin()
+            try {
+                io { api.stop() }
+                poll({ it.position() }) { position = it }
+            } catch (e: IOException) {
+                message = "Stop: ${describe(e)}"
             }
         }
     }
@@ -448,6 +514,7 @@ class CameraController(private val app: Application) {
     companion object {
         private const val TAG = "CameraController"
         private const val STATE_INTERVAL_MS = 5_000L
+        private const val LEASE_MS = 500
         private const val MAX_DEPTH = 8
         const val DEFAULT_MOUNT = "/mnt/mmcblk0p1"
         const val DOWNLOAD_FOLDER = "Thingino"
