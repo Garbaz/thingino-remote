@@ -1,0 +1,101 @@
+name: Build
+
+# Pushes and pull requests run the tests and lint and build the debug APK. A mainline version tag
+# (v0.1.0) then also builds the release APK, signed with the release key, and publishes it as a
+# GitHub release with the changelog from fastlane/ as notes.
+#
+# scripts/release.sh makes the tags. Pre-releases (v0.1.0-dev.1) are built and published locally by
+# it, so their tags start nothing here.
+#
+# Secrets: RELEASE_KEYSTORE_BASE64, RELEASE_KEYSTORE_PASSWORD, RELEASE_KEY_ALIAS, RELEASE_KEY_PASSWORD.
+on:
+  push:
+    branches: [main]
+    tags: ["v*", "!v*-*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      # Actions are pinned by commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+
+      # Checks the Gradle wrapper's checksum as well.
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
+      - name: Test, lint and build the debug APK
+        run: ./gradlew testDebugUnitTest lintDebug assembleDebug
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the version
+        run: |
+          version=$(grep -oP '^\s*versionName = "\K[^"]+' app/build.gradle.kts)
+          code=$(grep -oP '^\s*versionCode = \K[0-9]+' app/build.gradle.kts)
+          if [ "v$version" != "$TAG" ]; then
+            echo "::error::Tag $TAG does not match versionName $version (make releases with scripts/release.sh)"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "NOTES=fastlane/metadata/android/en-US/changelogs/$code.txt" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-disabled: true
+
+      - name: Build the signed release APK
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$RELEASE_KEYSTORE_BASE64" ]; then
+            echo "::error::The release key is missing (secret RELEASE_KEYSTORE_BASE64)"
+            exit 1
+          fi
+          export RELEASE_KEYSTORE="$RUNNER_TEMP/release.jks"
+          base64 -d <<< "$RELEASE_KEYSTORE_BASE64" > "$RELEASE_KEYSTORE"
+          # The configuration cache would store the passwords.
+          ./gradlew --no-configuration-cache assembleRelease
+          rm "$RELEASE_KEYSTORE"
+
+      - name: Check the signature
+        run: scripts/check-signature.sh app/build/outputs/apk/release/app-release.apk
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          apk=$RUNNER_TEMP/thingino-remote-$VERSION.apk
+          cp app/build/outputs/apk/release/app-release.apk "$apk"
+          gh release create "$TAG" "$apk" --verify-tag --title "$TAG" --notes-file "$NOTES"

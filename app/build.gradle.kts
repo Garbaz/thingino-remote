@@ -1,7 +1,32 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.aboutlibraries.android)
+}
+
+// Release signing: from the environment in CI, from ~/.android/thingino-remote-release.properties
+// locally (storeFile relative to that file). Without either, the release APK stays unsigned, as
+// F-Droid builds it.
+val releaseSigning: Map<String, String>? = run {
+    val env = mapOf(
+        "storeFile" to "RELEASE_KEYSTORE",
+        "storePassword" to "RELEASE_KEYSTORE_PASSWORD",
+        "keyAlias" to "RELEASE_KEY_ALIAS",
+        "keyPassword" to "RELEASE_KEY_PASSWORD",
+    )
+    val file = File(System.getProperty("user.home"), ".android/thingino-remote-release.properties")
+    when {
+        System.getenv("RELEASE_KEYSTORE") != null ->
+            env.mapValues { (_, name) -> System.getenv(name) ?: error("Release signing: $name is not set") }
+        file.isFile -> {
+            val props = Properties().apply { file.reader().use(::load) }
+            env.keys.associateWith { props.getProperty(it) ?: error("$file has no $it") }
+                .let { it + ("storeFile" to file.resolveSibling(it.getValue("storeFile")).path) }
+        }
+        else -> null
+    }
 }
 
 android {
@@ -16,21 +41,19 @@ android {
         applicationId = "io.github.garbaz.thinginoremote"
         minSdk = 29
         targetSdk = 37
-        // Release as git tag v<versionName>; F-Droid reads both values from the tagged source.
+        // Set by scripts/release.sh, which tags the release v<versionName>; F-Droid reads both
+        // values from the tagged source.
         versionCode = 1
         versionName = "0.1.0"
     }
 
-    // Release signing from the environment (CI secrets or a local shell); without it the release
-    // APK stays unsigned, as F-Droid builds it.
-    val releaseKeystore = System.getenv("RELEASE_KEYSTORE")
     signingConfigs {
-        if (releaseKeystore != null) {
+        if (releaseSigning != null) {
             create("release") {
-                storeFile = file(releaseKeystore)
-                storePassword = System.getenv("RELEASE_KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("RELEASE_KEY_ALIAS")
-                keyPassword = System.getenv("RELEASE_KEY_PASSWORD")
+                storeFile = file(releaseSigning.getValue("storeFile"))
+                storePassword = releaseSigning.getValue("storePassword")
+                keyAlias = releaseSigning.getValue("keyAlias")
+                keyPassword = releaseSigning.getValue("keyPassword")
             }
         }
     }
@@ -55,12 +78,12 @@ android {
     buildFeatures {
         compose = true
     }
-    // The dependency list AGP embeds is encrypted for Google; F-Droid and IzzyOnDroid ask to drop it.
     testOptions {
         // Robolectric gives Media3 the Android runtime it needs.
         unitTests.isIncludeAndroidResources = true
     }
 
+    // The dependency list AGP embeds is encrypted for Google; F-Droid and IzzyOnDroid ask to drop it.
     dependenciesInfo {
         includeInApk = false
         includeInBundle = false
