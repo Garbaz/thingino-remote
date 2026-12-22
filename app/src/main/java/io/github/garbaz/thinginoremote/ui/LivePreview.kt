@@ -27,13 +27,16 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
-import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.rtsp.RtspMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import io.github.garbaz.thinginoremote.AppLog
+import io.github.garbaz.thinginoremote.LiveRenderersFactory
 import kotlinx.coroutines.delay
+
+/** As much video as evens out how irregularly it arrives. */
+private const val LIVE_BUFFER_MS = 150
 
 /** The camera's substream over RTSP, muted and with as little buffering as plays smoothly. */
 @OptIn(UnstableApi::class)
@@ -45,7 +48,7 @@ fun LivePreview(uri: Uri?, modifier: Modifier = Modifier) {
     val player = remember(uri) {
         uri ?: return@remember null
         // Decoder fallback: if a phone's (or the emulator's) H.264 decoder fails, try the next one.
-        ExoPlayer.Builder(context, DefaultRenderersFactory(context).setEnableDecoderFallback(true))
+        ExoPlayer.Builder(context, LiveRenderersFactory(context).setEnableDecoderFallback(true))
             .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(300, 1000, 100, 100).build())
             .build().apply {
                 // Muted, so the sound need not be fetched or decoded at all.
@@ -81,6 +84,14 @@ fun LivePreview(uri: Uri?, modifier: Modifier = Modifier) {
         onDispose {
             player?.removeListener(listener)
             player?.release()
+        }
+    }
+    // What arrives late, as after a gap in the Wi-Fi, would stay late: play faster until it is caught up.
+    LaunchedEffect(player) {
+        while (player != null) {
+            val late = player.totalBufferedDuration - LIVE_BUFFER_MS
+            player.setPlaybackSpeed(if (late > 0) (1 + late / 250f).coerceAtMost(4f) else 1f)
+            delay(100)
         }
     }
     // The stream drops when the camera restarts its streamer; keep trying.
