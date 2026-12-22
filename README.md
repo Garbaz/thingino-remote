@@ -32,7 +32,7 @@ Settings → Web Interface → API Access.
 The joystick control needs a Thingino build with kernel 7 (the experimental camera profiles with `_k7` in their name).
 The other ways to pan and tilt work with every version.
 
-Developed with a WUUK Y0510. If something does not work with your camera, please report it with *Report an issue* at the
+Developed with a WUUK Y0510. If something does not work with your camera, please report it with *Report issue* at the
 bottom of the settings, which can include the app's log.
 
 ## Build

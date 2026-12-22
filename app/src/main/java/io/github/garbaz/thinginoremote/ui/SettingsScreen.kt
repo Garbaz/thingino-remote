@@ -8,7 +8,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -651,7 +650,7 @@ private fun ReportDialog(onDismiss: () -> Unit, onReport: (comment: String, log:
     var log by remember { mutableStateOf(true) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Report an issue") },
+        title = { Text("Report issue") },
         text = {
             Column {
                 OutlinedTextField(
@@ -695,11 +694,11 @@ private fun About(vm: CameraController, onLicenses: () -> Unit, onLog: () -> Uni
             "${stringResource(R.string.app_name)} $version, GNU GPL v3 or later",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-            TextLink("Report an issue") { reporting = true }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            TextLink("Report issue") { reporting = true }
             TextLink("Log", onLog)
-            TextLink("Source code") { open(REPOSITORY) }
-            TextLink("Open source licenses", onLicenses)
+            TextLink("Source") { open(REPOSITORY) }
+            TextLink("Licenses", onLicenses)
         }
     }
     if (reporting) {
