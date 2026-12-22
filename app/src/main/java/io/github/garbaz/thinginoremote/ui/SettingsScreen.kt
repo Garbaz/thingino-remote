@@ -67,9 +67,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import com.mikepenz.aboutlibraries.ui.compose.android.produceLibraries
 import com.mikepenz.aboutlibraries.ui.compose.m3.LibrariesContainer
@@ -148,9 +153,22 @@ private fun ConnectionSection(vm: CameraController) {
             onKeyboardAction = { connect() },
             modifier = Modifier.fillMaxWidth(),
         )
-        OneLine(
-            "In the web interface: Settings → Web Interface → API Access",
+        // The path links to the web interface's page with the key, at the address entered above.
+        val path = "Settings → Web Interface → API Access"
+        Text(
+            buildAnnotatedString {
+                append("In the web interface: ")
+                if (host.isEmpty()) {
+                    append(path)
+                } else {
+                    val link = TextLinkStyles(SpanStyle(color = MaterialTheme.colorScheme.primary))
+                    withLink(LinkAnnotation.Url("http://$host/config-webui.html#api_key_display", link)) { append(path) }
+                }
+            },
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
     // With what the fields hold: connected, the button shows it and offers to disconnect.
