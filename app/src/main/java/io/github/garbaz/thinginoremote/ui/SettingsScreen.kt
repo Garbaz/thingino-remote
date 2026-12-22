@@ -437,14 +437,17 @@ private fun PanTiltSection(vm: CameraController, motors: MotorParams) {
     Section("Pan and tilt")
     Setting(
         "Preview controls",
-        "Arrows move the camera in steps. Drag turns it for as long as a finger drags on the picture, " +
-            "faster the longer the arrow. Drag needs the continuous moves of Thingino's motor daemon v2, " +
+        "Arrows move the camera in steps. Aim: draw an arrow on the picture; when the finger lifts, the camera " +
+            "moves by it, so that what is at its tip comes to where it began. Joystick turns the camera for as " +
+            "long as a finger drags, faster the longer the arrow. " +
+            "Joystick needs the continuous moves of Thingino's motor daemon v2, " +
             "which only firmware with kernel 7 has (the experimental camera profiles with _k7 in their name); " +
             "with kernel 3.10 or 4.4, Thingino has the older daemon.",
         below = {
-            CompositionLocalProvider(LocalEnabled provides motors.continuous) {
-                Choice(PanControl.entries, vm.panControlNow ?: PanControl.Arrows, { it.name }) { vm.changePanControl(it) }
-            }
+            Choice(
+                PanControl.entries, vm.panControlNow ?: PanControl.Aim, { it.name },
+                available = { it != PanControl.Joystick || motors.continuous },
+            ) { vm.changePanControl(it) }
         },
     )
 }
@@ -560,13 +563,15 @@ private fun <T> ValueMenu(options: List<T>, selected: T, text: (T) -> String, on
 /** A few options side by side, as wide as the list. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun <T> Choice(options: List<T>, selected: T, label: (T) -> String, onSelect: (T) -> Unit) {
+private fun <T> Choice(
+    options: List<T>, selected: T, label: (T) -> String, available: (T) -> Boolean = { true }, onSelect: (T) -> Unit,
+) {
     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
         options.forEachIndexed { i, option ->
             SegmentedButton(
                 selected = option == selected,
                 onClick = { if (option != selected) onSelect(option) },
-                enabled = LocalEnabled.current,
+                enabled = LocalEnabled.current && available(option),
                 shape = SegmentedButtonDefaults.itemShape(i, options.size),
                 // The fill shows the selected option; a check would push the label off centre.
                 icon = {},

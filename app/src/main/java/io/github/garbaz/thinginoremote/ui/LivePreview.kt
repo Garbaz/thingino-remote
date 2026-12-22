@@ -38,22 +38,22 @@ import kotlinx.coroutines.delay
 /** As much video as evens out how irregularly it arrives. */
 private const val LIVE_BUFFER_MS = 150
 
-/** The camera's substream over RTSP, muted and with as little buffering as plays smoothly. */
+/** The camera's substream over RTSP, with as little buffering as plays smoothly. */
 @OptIn(UnstableApi::class)
 @Composable
-fun LivePreview(uri: Uri?, modifier: Modifier = Modifier) {
+fun LivePreview(uri: Uri?, sound: Boolean, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     var playing by remember(uri) { mutableStateOf(false) }
     var error by remember(uri) { mutableStateOf<String?>(null) }
-    val player = remember(uri) {
+    val player = remember(uri, sound) {
         uri ?: return@remember null
         // Decoder fallback: if a phone's (or the emulator's) H.264 decoder fails, try the next one.
         ExoPlayer.Builder(context, LiveRenderersFactory(context).setEnableDecoderFallback(true))
             .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(300, 1000, 100, 100).build())
             .build().apply {
-                // Muted, so the sound need not be fetched or decoded at all.
+                // Muted, the sound is not even fetched.
                 trackSelectionParameters = trackSelectionParameters.buildUpon()
-                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true).build()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, !sound).build()
                 // TCP: no lost packets and no firewall trouble on the way back from the camera.
                 // An address the camera reports may be one Media3 does not take.
                 try {
@@ -88,9 +88,13 @@ fun LivePreview(uri: Uri?, modifier: Modifier = Modifier) {
     }
     // What arrives late, as after a gap in the Wi-Fi, would stay late: play faster until it is caught up.
     LaunchedEffect(player) {
+        // Sound would betray small corrections, so it is left alone until it is clearly late.
+        val tolerated = if (sound) 250 else 0
+        var catchingUp = false
         while (player != null) {
             val late = player.totalBufferedDuration - LIVE_BUFFER_MS
-            player.setPlaybackSpeed(if (late > 0) (1 + late / 250f).coerceAtMost(4f) else 1f)
+            catchingUp = late > if (catchingUp) 0 else tolerated
+            player.setPlaybackSpeed(if (catchingUp) (1 + late / 250f).coerceAtMost(4f) else 1f)
             delay(100)
         }
     }

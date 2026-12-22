@@ -12,6 +12,7 @@ data class Stream(
     val enabled: Boolean,
     val width: Int,
     val height: Int,
+    val audio: Boolean,
     val recording: Boolean,
     val rtspUrl: String?,
 )
@@ -30,7 +31,14 @@ data class CameraState(
 data class Position(val x: Int, val y: Int, val moving: Boolean)
 
 /** The pan and tilt range in steps, and whether the motors take continuous moves. */
-data class MotorParams(val pan: Int, val tilt: Int, val continuous: Boolean)
+data class MotorParams(val pan: Int, val tilt: Int, val continuous: Boolean) {
+    /**
+     * About how many steps move the picture by its own width. Cameras report neither their steps per degree
+     * nor their angle of view; most turn by nearly 360 degrees and see about 95 of them (measured on a
+     * WUUK Y0510: 1070 of 4050 steps, and as many per pixel up and down).
+     */
+    val pictureWidth get() = pan * 0.264f
+}
 
 data class Preset(val id: Int, val name: String, val x: Int, val y: Int)
 
@@ -72,7 +80,7 @@ class CameraApi(val http: Http) {
         val streams = optJSONArray("streams").objects().map {
             Stream(
                 it.optInt("id"), it.optBoolean("enabled", true), it.optInt("width"), it.optInt("height"),
-                it.optBoolean("recording_active"),
+                it.optBoolean("audio_enabled", true), it.optBoolean("recording_active"),
                 it.optStringOrNull("rtsp_url"),
             )
         }

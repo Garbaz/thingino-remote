@@ -67,6 +67,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
@@ -107,11 +108,20 @@ fun CameraScreen(vm: CameraController, onRecordings: () -> Unit, onSettings: () 
 
         Box(Modifier.align(Alignment.Center).aspectRatio(aspect)) {
             val showPreview = vm.visible && connected
-            LivePreview(if (showPreview) vm.previewUri else null, Modifier.fillMaxSize())
+            LivePreview(if (showPreview) vm.previewUri else null, vm.sound, Modifier.fillMaxSize())
             if (connected) {
                 when (vm.panControlNow) {
                     PanControl.Arrows -> PanTilt(vm)
-                    PanControl.Drag -> Drive(vm, Modifier.fillMaxSize())
+                    PanControl.Aim -> ArrowDrag(onRelease = { v -> vm.aim(v.x / size.width, -v.y / size.width) })
+                    PanControl.Joystick -> ArrowDrag(
+                        onChange = { v ->
+                            // Full speed at half the picture's height.
+                            val speed = v / (minOf(size.width, size.height) / 2f)
+                            val scaled = speed / maxOf(speed.getDistance(), 1f)
+                            vm.drive(scaled.x, -scaled.y)
+                        },
+                        onEnd = { vm.drive(0f, 0f) },
+                    )
                     null -> {}
                 }
             }
@@ -129,23 +139,28 @@ fun CameraScreen(vm: CameraController, onRecordings: () -> Unit, onSettings: () 
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     RecordButton(vm)
+                    Sound(vm)
                     // Its place is kept, so the record button does not move once the motors are known.
                     Box(Modifier.height(44.dp)) { if (vm.motors != null) Presets(vm) }
                     if (vm.panControlNow == PanControl.Arrows) StepChoice(vm)
                 }
             } else {
-                // Both sides equally wide keep the record button in the middle.
-                Row(
+                Column(
                     Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(24.dp),
                 ) {
-                    Box(Modifier.width(PresetsWidth), contentAlignment = Alignment.Center) {
-                        if (vm.motors != null) Presets(vm)
-                    }
-                    RecordButton(vm)
-                    Box(Modifier.width(PresetsWidth), contentAlignment = Alignment.Center) {
-                        if (vm.panControlNow == PanControl.Arrows) StepChoice(vm)
+                    if (vm.panControlNow == PanControl.Arrows) StepChoice(vm)
+                    // Both sides equally wide keep the record button in the middle.
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(24.dp),
+                    ) {
+                        Box(Modifier.width(PresetsWidth), contentAlignment = Alignment.Center) {
+                            if (vm.motors != null) Presets(vm)
+                        }
+                        RecordButton(vm)
+                        Box(Modifier.width(PresetsWidth), contentAlignment = Alignment.Center) { Sound(vm) }
                     }
                 }
             }
@@ -255,40 +270,41 @@ fun RoundIcon(icon: ImageVector, label: String, modifier: Modifier = Modifier, e
 }
 
 /**
- * Pans and tilts while a finger drags on the picture: in the direction of the arrow from where it went
- * down to where it is, faster the longer the arrow, up to the motor speed at half the picture's height.
+ * Draws an arrow from where a finger goes down on the picture to where it drags to. The arrow goes to
+ * [onChange] as it changes and to [onRelease] once the finger lifts; [onEnd] comes in any case, also when
+ * the gesture is cut off, as by leaving the screen.
  */
 @Composable
-private fun Drive(vm: CameraController, modifier: Modifier) {
+private fun ArrowDrag(
+    onChange: PointerInputScope.(Offset) -> Unit = {},
+    onRelease: PointerInputScope.(Offset) -> Unit = {},
+    onEnd: () -> Unit = {},
+) {
+    val change by rememberUpdatedState(onChange)
+    val release by rememberUpdatedState(onRelease)
+    val finish by rememberUpdatedState(onEnd)
     var start by remember { mutableStateOf<Offset?>(null) }
     var end by remember { mutableStateOf(Offset.Zero) }
     Canvas(
-        modifier.pointerInput(vm) {
-            fun send() {
-                val v = (end - (start ?: return)) / (minOf(size.width, size.height) / 2f)
-                val length = v.getDistance()
-                val scaled = if (length > 1f) v / length else v
-                // Screen y grows downwards, the camera's upwards.
-                vm.drive(scaled.x, -scaled.y)
-            }
+        Modifier.fillMaxSize().pointerInput(Unit) {
             awaitEachGesture {
                 val down = awaitFirstDown()
                 // Moved past the touch slop, it is a drag; the arrow still starts where the finger went down.
-                val moved = awaitTouchSlopOrCancellation(down.id) { change, _ -> change.consume() }
+                val moved = awaitTouchSlopOrCancellation(down.id) { event, _ -> event.consume() }
                     ?: return@awaitEachGesture
                 start = down.position
                 end = moved.position
                 try {
-                    send()
-                    drag(moved.id) { change ->
-                        change.consume()
-                        end = change.position
-                        send()
+                    change(end - down.position)
+                    val lifted = drag(moved.id) { event ->
+                        event.consume()
+                        end = event.position
+                        change(end - down.position)
                     }
+                    if (lifted) release(end - down.position)
                 } finally {
-                    // Also when the gesture is cut off, as by leaving the screen mid-drag.
                     start = null
-                    vm.drive(0f, 0f)
+                    finish()
                 }
             }
         },
@@ -398,6 +414,16 @@ private fun RecordButton(vm: CameraController) {
         }
         Box(Modifier.size(inner).clip(RoundedCornerShape(corner)).background(if (lit) RecordRed else Color.DarkGray))
     }
+}
+
+/** Whether the preview plays the camera's sound. */
+@Composable
+private fun Sound(vm: CameraController) {
+    if (vm.previewStream?.audio != true) return
+    RoundIcon(
+        if (vm.sound) VolumeUp else VolumeOff, if (vm.sound) "Mute" else "Unmute",
+        enabled = vm.connection is Connection.Connected,
+    ) { vm.changeSound(!vm.sound) }
 }
 
 private val PresetsWidth = 96.dp

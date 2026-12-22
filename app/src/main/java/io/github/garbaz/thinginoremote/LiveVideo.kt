@@ -11,6 +11,10 @@ import androidx.media3.container.NalUnitUtil
 import androidx.media3.decoder.DecoderInputBuffer
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.AudioTrackAudioOutputProvider
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
 import androidx.media3.exoplayer.video.VideoRendererEventListener
@@ -38,6 +42,19 @@ class LiveRenderersFactory(context: Context) : DefaultRenderersFactory(context) 
                 .setEventListener(eventListener),
         )
     }
+
+    /** The sound's own buffer, a quarter of a second or more by default, would delay the picture as well. */
+    override fun buildAudioSink(
+        context: Context, enableFloatOutput: Boolean, enableAudioOutputPlaybackParams: Boolean,
+    ): AudioSink = DefaultAudioSink.Builder(context)
+        .setAudioOutputProvider(
+            AudioTrackAudioOutputProvider.Builder(context)
+                .setAudioTrackBufferSizeProvider(
+                    DefaultAudioTrackBufferSizeProvider.Builder().setTargetPcmBufferDurationUs(100_000).build(),
+                )
+                .build(),
+        )
+        .build()
 }
 
 @OptIn(UnstableApi::class)

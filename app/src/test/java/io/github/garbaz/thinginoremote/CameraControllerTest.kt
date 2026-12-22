@@ -150,6 +150,30 @@ class CameraControllerTest {
     }
 
     @Test
+    fun aimingMovesInWidthsOfThePicture() {
+        val moves = java.util.Collections.synchronizedList(mutableListOf<String>())
+        controller.saveCamera(null, camera {
+            Regex("d=g&x=(-?\\d+)&y=(-?\\d+)").find(it)?.let { move -> moves += move.value }
+            if ("json-motor-params" in it) """{"steps_pan":4000,"steps_tilt":1000}""" else normal(it)
+        }, "key")
+        until("motors") { controller.motors != null }
+        controller.aim(0.5f, -0.25f)
+        controller.aim(-0.5f, 0f)
+        until("both moves") { moves.size == 2 }
+        assertEquals(listOf("d=g&x=528&y=-264", "d=g&x=-528&y=0"), moves)
+    }
+
+    @Test
+    fun withoutContinuousMovesTheJoystickGivesWayToAiming() {
+        controller.saveCamera(null, camera { if ("d=j" in it) """{"message":{"xpos":"1","ypos":"2","status":"0"}}""" else normal(it) }, "key")
+        until("motors") { controller.motors != null }
+        controller.changePanControl(PanControl.Joystick)
+        assertEquals(PanControl.Aim, controller.panControlNow)
+        controller.changePanControl(PanControl.Arrows)
+        assertEquals(PanControl.Arrows, controller.panControlNow)
+    }
+
+    @Test
     fun theSingleCameraOfOlderVersionsIsKept() {
         val app = RuntimeEnvironment.getApplication()
         app.getSharedPreferences("settings", 0).edit().clear().putString("host", "h").putString("apiKey", "k").commit()

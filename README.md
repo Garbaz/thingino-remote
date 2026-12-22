@@ -11,8 +11,9 @@ cameras, over the local network.
 
 **This is an unofficial project, not affiliated with Thingino.**
 
-- **Live preview** of the camera's video stream
-- **Pan and tilt**, for cameras with motors: drag on the picture or use arrows, and save positions as presets
+- **Live preview** of the camera's video stream, with sound if you like
+- **Pan and tilt**, for cameras with motors: draw an arrow to where the camera should look, use it like a joystick, or
+  tap arrows; positions can be saved as presets
 - **Recordings**: start and stop them, play them from the camera's storage, or download them to the phone
 - **Camera settings**: day/night mode, privacy screen, picture and recording
 - **Several cameras**: save them and switch between them
@@ -28,8 +29,8 @@ The camera needs to be set up already, with Thingino installed and connected to 
 In the app's settings, add the camera with its address and API key, which is in the camera's web interface under
 Settings → Web Interface → API Access.
 
-Dragging to pan and tilt needs a Thingino build with kernel 7 (the experimental camera profiles with `_k7` in their
-name). With older kernels, the app shows arrows instead.
+The joystick control needs a Thingino build with kernel 7 (the experimental camera profiles with `_k7` in their name).
+The other ways to pan and tilt work with every version.
 
 Developed with a WUUK Y0510. If something does not work with your camera, please report it with *Report an issue* at the
 bottom of the settings, which can include the app's log.

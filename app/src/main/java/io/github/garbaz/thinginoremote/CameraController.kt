@@ -11,6 +11,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.IOException
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -123,13 +124,21 @@ class CameraController(private val app: Application) {
     /** The preferred way to pan and tilt; [panControlNow] is what the camera gets. */
     var panControl by mutableStateOf(settings.panControl); private set
 
-    /** The preference where the camera takes continuous moves, arrows where not; null until known. */
+    /** The preference, or aiming where the camera cannot be steered continuously; null until known. */
     val panControlNow: PanControl?
-        get() = motors?.let { if (it.continuous) panControl else PanControl.Arrows }
+        get() = motors?.let { if (panControl == PanControl.Joystick && !it.continuous) PanControl.Aim else panControl }
 
     fun changePanControl(control: PanControl) {
         settings.panControl = control
         panControl = control
+    }
+
+    /** The preview plays the camera's sound; what the camera records is its own matter. */
+    var sound by mutableStateOf(settings.sound); private set
+
+    fun changeSound(on: Boolean) {
+        settings.sound = on
+        sound = on
     }
 
     fun changeStep(step: Step) {
@@ -355,6 +364,30 @@ class CameraController(private val app: Application) {
                 } while (held)
             } finally {
                 repeating = false
+            }
+        }
+    }
+
+    private var aiming: Job? = null
+
+    /**
+     * Moves the picture's middle by [x] (to the right) and [y] (up), both in widths of the picture. A move
+     * still running is finished first.
+     */
+    fun aim(x: Float, y: Float) {
+        val api = api ?: return
+        val width = (motors ?: return).pictureWidth
+        val previous = aiming
+        aiming = launchInSession {
+            previous?.join()
+            try {
+                io { api.move((x * width).roundToInt(), (y * width).roundToInt()) }
+                do {
+                    val at = io { api.position() }
+                    position = at
+                } while (at.moving)
+            } catch (e: IOException) {
+                fail("Move", e)
             }
         }
     }

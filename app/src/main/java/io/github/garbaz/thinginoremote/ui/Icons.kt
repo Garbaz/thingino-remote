@@ -23,15 +23,11 @@ val ArrowUpward = materialIcon("ArrowUpward") {
 }
 
 /** Material's "link", which the core icon set lacks. */
-val Link = materialIcon("Link") {
-    addPath(
-        addPathNodes(
-            "M3.9,12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76,0 -5,2.24 -5,5s2.24,5 5,5h4v-1.9H7c-1.71,0 -3.1-1.39 -3.1-3.1z" +
-                "M8,13h8v-2H8v2zM17,7h-4v1.9h4c1.71,0 3.1,1.39 3.1,3.1s-1.39,3.1 -3.1,3.1h-4V17h4c2.76,0 5-2.24 5-5s-2.24-5 -5-5z",
-        ),
-        fill = SolidColor(Color.Black),
-    )
-}
+val Link = pathIcon(
+    "Link",
+    "M3.9,12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76,0 -5,2.24 -5,5s2.24,5 5,5h4v-1.9H7c-1.71,0 -3.1-1.39 -3.1-3.1z" +
+        "M8,13h8v-2H8v2zM17,7h-4v1.9h4c1.71,0 3.1,1.39 3.1,3.1s-1.39,3.1 -3.1,3.1h-4V17h4c2.76,0 5-2.24 5-5s-2.24-5 -5-5z",
+)
 
 /** Material's "download", which the core icon set lacks. */
 val Download = materialIcon("Download") {
@@ -95,3 +91,23 @@ val OpenWith = materialIcon("OpenWith") {
         close()
     }
 }
+
+/** Material's "volume_up", which the core icon set lacks. */
+val VolumeUp = pathIcon(
+    "VolumeUp",
+    "M3,9v6h4l5,5V4L7,9H3zM16.5,12c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-0.73 2.5-2.25 2.5-4.02z" +
+        "M14,3.23v2.06c2.89,0.86 5,3.54 5,6.71s-2.11,5.85-5,6.71v2.06c4.01-0.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z",
+)
+
+/** Material's "volume_off", which the core icon set lacks. */
+val VolumeOff = pathIcon(
+    "VolumeOff",
+    "M16.5,12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45,2.45c0.03-0.2 0.05-0.41 0.05-0.63z" +
+        "M19,12c0,0.94-0.2,1.82-0.54,2.64l1.51,1.51C20.63,14.91 21,13.5 21,12c0-4.28-2.99-7.86-7-8.77v2.06" +
+        "c2.89,0.86 5,3.54 5,6.71z" +
+        "M4.27,3L3,4.27 7.73,9H3v6h4l5,5v-6.73l4.25,4.25c-0.67,0.52-1.42,0.93-2.25,1.18v2.06" +
+        "c1.38-0.31 2.63-0.95 3.69-1.81L19.73,21 21,19.73l-9-9L4.27,3zM12,4L9.91,6.09 12,8.18V4z",
+)
+
+private fun pathIcon(name: String, path: String) =
+    materialIcon(name) { addPath(addPathNodes(path), fill = SolidColor(Color.Black)) }
