@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -29,6 +30,7 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -43,6 +45,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -67,7 +71,6 @@ import kotlinx.coroutines.launch
 @kotlin.OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun RecordingsScreen(vm: CameraController, onBack: () -> Unit) {
-    val root = vm.recordRoot()
     var entries by remember { mutableStateOf<List<Entry>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
@@ -114,17 +117,22 @@ fun RecordingsScreen(vm: CameraController, onBack: () -> Unit) {
                 error != null -> OneLine(error!!, Modifier.padding(PageMargin), color = MaterialTheme.colorScheme.error)
                 list == null -> CircularProgressIndicator(Modifier.align(Alignment.Center))
                 else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp)) {
+                    val byFolder = list.groupBy { it.path.substringBeforeLast('/') }
+                    // The folders the files share are left out: each heading names only what sets it apart.
+                    val shared = byFolder.keys.map { it.split('/') }
+                        .reduceOrNull { a, b -> a.zip(b).takeWhile { (x, y) -> x == y }.map { it.first } }.orEmpty()
                     // A heading per folder, which stays at the top while its files scroll past.
-                    for ((folder, files) in list.groupBy { it.path.substringBeforeLast('/') }) {
-                        val relative = folder.removePrefix(root).trim('/')
-                        if (relative.isNotEmpty()) {
+                    for ((folder, files) in byFolder) {
+                        val heading = folder.split('/').drop(shared.size).joinToString("/")
+                        if (heading.isNotEmpty()) {
                             stickyHeader(key = "folder:$folder") {
-                                Section(relative, Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface))
+                                Section(heading, Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface))
                             }
                         }
                         items(files, key = { it.path }) { entry ->
                             FileRow(
                                 entry,
+                                downloaded = vm.downloads[entry.path],
                                 onOpen = { playing = entry },
                                 onDownload = { vm.download(entry) },
                                 onDelete = { deleting = entry },
@@ -159,14 +167,24 @@ fun RecordingsScreen(vm: CameraController, onBack: () -> Unit) {
 }
 
 @Composable
-private fun FileRow(entry: Entry, onOpen: () -> Unit, onDownload: () -> Unit, onDelete: () -> Unit) {
+private fun FileRow(entry: Entry, downloaded: Float?, onOpen: () -> Unit, onDownload: () -> Unit, onDelete: () -> Unit) {
     val context = LocalContext.current
     ListItem(
         onClick = onOpen,
         supportingContent = { Text(Formatter.formatShortFileSize(context, entry.size), maxLines = 1) },
         trailingContent = {
             Row {
-                IconButton(onClick = onDownload) { Icon(Download, contentDescription = "Download") }
+                // While it downloads, its progress takes the button's place.
+                if (downloaded == null) {
+                    IconButton(onClick = onDownload) { Icon(Download, contentDescription = "Download") }
+                } else {
+                    Box(Modifier.minimumInteractiveComponentSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(
+                            progress = { downloaded },
+                            modifier = Modifier.size(24.dp).semantics { contentDescription = "Downloading" },
+                        )
+                    }
+                }
                 IconButton(onClick = onDelete) { Icon(Icons.Outlined.Delete, contentDescription = "Delete") }
             }
         },

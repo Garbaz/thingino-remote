@@ -47,11 +47,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -96,15 +94,8 @@ val Scrim = Color(0x99000000)
  */
 @Composable
 fun CameraScreen(vm: CameraController, onRecordings: () -> Unit, onSettings: () -> Unit) {
-    val snackbar = remember { SnackbarHostState() }
+    val snackbar = rememberMessages(vm)
     val connected = vm.connection is Connection.Connected
-
-    LaunchedEffect(vm.message) {
-        vm.message?.let {
-            vm.message = null
-            snackbar.showSnackbar(it)
-        }
-    }
 
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
         val stream = vm.state?.streams?.firstOrNull { it.id == 1 }

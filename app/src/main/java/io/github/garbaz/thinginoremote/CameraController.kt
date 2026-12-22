@@ -4,12 +4,14 @@ import android.app.Application
 import android.content.ContentValues
 import android.net.Uri
 import android.os.Environment
-import android.provider.MediaStore
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.util.Log
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -22,7 +24,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
-import java.io.IOException
 
 sealed interface Connection {
     data object NotConfigured : Connection
@@ -486,10 +487,14 @@ class CameraController(private val app: Application) {
 
     suspend fun delete(path: String) = io { (api ?: throw IOException("Not connected")).delete(path) }
 
-    /** Copies a recording to Movies/[DOWNLOAD_FOLDER] on the phone. */
+    /** The recordings being downloaded, by path, with the share of each that has arrived. */
+    val downloads = mutableStateMapOf<String, Float>()
+
+    /** Copies a recording to Movies/[DOWNLOAD_FOLDER] on the phone, its progress in [downloads]. */
     fun download(entry: Entry) {
         val api = api ?: return
-        message = "Downloading ${entry.name}"
+        if (entry.path in downloads) return
+        downloads[entry.path] = 0f
         scope.launch {
             try {
                 io {
@@ -507,7 +512,9 @@ class CameraController(private val app: Application) {
                         ?: throw IOException("Cannot create the file")
                     try {
                         resolver.openOutputStream(uri)!!.use { out ->
-                            CameraFile(api.http, api.filePath(entry.path)).copyTo(out)
+                            CameraFile(api.http, api.filePath(entry.path)).copyTo(out) { copied ->
+                                if (entry.size > 0) downloads[entry.path] = (copied.toFloat() / entry.size).coerceAtMost(1f)
+                            }
                         }
                         resolver.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null)
                     } catch (e: Exception) {
@@ -518,6 +525,8 @@ class CameraController(private val app: Application) {
                 message = "Saved ${entry.name} to Movies/$DOWNLOAD_FOLDER"
             } catch (e: IOException) {
                 message = "Download failed: ${describe(e)}"
+            } finally {
+                downloads.remove(entry.path)
             }
         }
     }

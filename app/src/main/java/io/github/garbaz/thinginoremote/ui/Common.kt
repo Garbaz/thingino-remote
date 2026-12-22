@@ -4,9 +4,9 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -23,12 +23,15 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.garbaz.thinginoremote.CameraController
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filterNotNull
 
 /**
  * The page the screens besides the camera share; back (arrow, gesture or button) leaves it. [loading]
@@ -72,8 +75,9 @@ fun Page(
 @Composable
 fun rememberMessages(vm: CameraController): SnackbarHostState {
     val snackbar = remember { SnackbarHostState() }
-    LaunchedEffect(vm.message) {
-        vm.message?.let {
+    LaunchedEffect(snackbar) {
+        // Taking a message clears it; a newer one replaces the one shown.
+        snapshotFlow { vm.message }.filterNotNull().collectLatest {
             vm.message = null
             snackbar.showSnackbar(it)
         }

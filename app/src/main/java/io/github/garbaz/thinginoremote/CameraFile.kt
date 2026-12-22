@@ -44,11 +44,22 @@ class CameraFile(private val http: Http, private val path: String) {
         }
     }
 
-    fun copyTo(out: OutputStream) {
+    /** Copies the whole file to [out], telling [progress] each time how many bytes it has copied. */
+    fun copyTo(out: OutputStream, progress: (Long) -> Unit = {}) {
         var position = 0L
+        val buffer = ByteArray(64 * 1024)
         while (true) {
             val chunk = openChunk(position) ?: break
-            val copied = chunk.use { it.copyTo(out) }
+            var copied = 0L
+            chunk.use {
+                while (true) {
+                    val n = it.read(buffer)
+                    if (n < 0) break
+                    out.write(buffer, 0, n)
+                    copied += n
+                    progress(position + copied)
+                }
+            }
             if (copied == 0L) break
             position += copied
         }
