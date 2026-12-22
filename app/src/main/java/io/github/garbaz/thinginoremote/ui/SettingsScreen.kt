@@ -279,9 +279,6 @@ private fun StorageSection(vm: CameraController, storage: JSONObject) {
     StreamChoice(vm, storage.takeUnless { it.isNull("channel") }?.optInt("channel")) {
         vm.setStorage("channel", "channel", it)
     }
-    TextRow("Recording folder", "Recordings go into folders per day and hour below it.", storage.optString("device_path")) {
-        vm.setStorage("device-path", "device_path", it)
-    }
 }
 
 /** Which stream to record, each by its height; none chosen where the camera has no setting yet. */
@@ -445,32 +442,6 @@ private fun NumberRow(label: String, info: String, value: Int, unit: String, ran
             },
         )
     }
-}
-
-/** A line of text, sent on Done or when the field loses focus; empty is not sent. */
-@Composable
-private fun TextRow(label: String, info: String, value: String, onChange: (String) -> Unit) {
-    val enabled = LocalEnabled.current
-    var text by remember { mutableStateOf(value) }
-    // Once the camera has answered, the field shows its value.
-    LaunchedEffect(enabled, value) { if (enabled) text = value }
-    val focus = LocalFocusManager.current
-    ListItem(supportingContent = {
-        OutlinedTextField(
-            text, { text = it },
-            enabled = enabled,
-            singleLine = true,
-            isError = text.isBlank(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
-            modifier = Modifier.fillMaxWidth().onFocusChanged {
-                if (!it.isFocused) {
-                    val v = text.trim()
-                    if (v.isNotEmpty() && v != value) onChange(v) else text = value
-                }
-            },
-        )
-    }) { Headline(label, info) }
 }
 
 /** A choice from a list: the value on a button, the options in a menu that marks it. */
