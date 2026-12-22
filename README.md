@@ -1,0 +1,47 @@
+# <img src="fastlane/metadata/android/en-US/images/icon.png" alt="" width="48" align="absmiddle"> Thingino Remote
+
+[![GitHub](https://img.shields.io/badge/GitHub-Garbaz%2Fthingino--remote-blue?logo=github)](https://github.com/Garbaz/thingino-remote)
+[![Release](https://img.shields.io/github/v/release/Garbaz/thingino-remote)](https://github.com/Garbaz/thingino-remote/releases)
+![Android](https://img.shields.io/badge/Android-10%2B-3DDC84?logo=android&logoColor=white)
+[![Build](https://img.shields.io/github/actions/workflow/status/Garbaz/thingino-remote/build.yml?branch=main&label=build)](https://github.com/Garbaz/thingino-remote/actions/workflows/build.yml)
+[![License](https://img.shields.io/github/license/Garbaz/thingino-remote)](LICENSE)
+
+Android app to view and control a camera running [Thingino](https://thingino.com), the open-source firmware for IP
+cameras, over the local network.
+
+**This is an unofficial project, not affiliated with Thingino.**
+
+- **Live preview** of the camera's video stream
+- **Pan and tilt**: drag on the picture or use arrows, and save positions as presets
+- **Recordings**: start and stop them, play them from the camera's storage, or download them to the phone
+- **Camera settings**: day/night mode, privacy screen, picture and recording
+
+## Install
+
+Requires Android 10 or newer. Download the APK from [Releases](https://github.com/Garbaz/thingino-remote/releases).
+
+## Usage
+
+The camera needs to be set up already, with Thingino installed and connected to the network.
+
+In the app's settings, enter the camera's address and its API key, which is in the camera's web interface under
+Settings → Web Interface → API Access.
+
+Dragging to pan and tilt needs a Thingino build with kernel 7 (the experimental camera profiles with `_k7` in their
+name). With older kernels, the app shows arrows instead.
+
+Developed with a WUUK Y0510.
+
+## Build
+
+```sh
+git clone https://github.com/Garbaz/thingino-remote.git
+cd thingino-remote
+./gradlew assembleDebug
+```
+
+Needs JDK 21 and the Android SDK.
+
+## License
+
+GNU General Public License v3 or later, see [LICENSE](LICENSE).
