@@ -231,7 +231,7 @@ private fun RecordingSection(vm: CameraController, video: JSONObject) {
     Section("Recording")
     val mount = video.optString("mount")
     val mounts = vm.recorder?.optJSONArray("mounts")?.let { a -> List(a.length()) { a.optString(it) } }.orEmpty()
-    Setting("Storage mount", "Select the SD card or share used for recordings") {
+    Setting("Storage mount", "Where the camera writes its recordings.") {
         ValueMenu(
             options = mounts.filter { it.isNotEmpty() },
             selected = mount,
@@ -250,23 +250,23 @@ private fun RecordingSection(vm: CameraController, video: JSONObject) {
     Toggle("Start recording on boot", "Also after a power cut.", video.optBoolean("autostart")) {
         vm.changeRecorder { put("autostart", it) }
     }
-    Toggle("Storage manager", "Automatically deletes oldest recordings.", video.optBoolean("cleanup_enabled")) {
+    Toggle("Storage manager", "Deletes the oldest recordings so the storage never runs full.", video.optBoolean("cleanup_enabled")) {
         vm.changeRecorder { put("cleanup_enabled", it) }
     }
     if (video.optBoolean("cleanup_enabled")) {
         NumberRow(
             "Storage limit",
-            "Maximum total space recordings may occupy; oldest clips are removed first when exceeded",
+            "Above this, the oldest recordings are deleted.",
             video.optInt("limit", 15), "GB", 1..1024,
         ) { vm.changeRecorder { put("limit", it) } }
         NumberRow(
             "Minimum free space",
-            "Oldest recordings are removed to keep at least this much space free on the storage target",
+            "Below this much free space, the oldest recordings are deleted.",
             video.optInt("min_free_mb", 500), "MB", 50..102400,
         ) { vm.changeRecorder { put("min_free_mb", it) } }
         NumberRow(
             "Storage check interval",
-            "How often the storage manager checks free space and enforces limits",
+            "How often the storage manager checks the two limits above.",
             video.optInt("check_interval", 60), "s", 10..3600,
         ) { vm.changeRecorder { put("check_interval", it) } }
     }
@@ -331,7 +331,7 @@ private fun ImageSection(vm: CameraController, config: JSONObject) {
     Toggle("Flip vertically", null, image.optBoolean("vflip")) { patch("vflip", it) }
     Setting(
         "Anti-flicker",
-        "Against flickering under lamps: 50 Hz in Europe and most of the world, 60 Hz in the Americas.",
+        "Set it to the frequency of your mains power, so lamps on it don't flicker in the picture.",
         below = {
             Choice(
                 options = listOf(0, 1, 2),
@@ -347,8 +347,8 @@ private fun PanTiltSection(vm: CameraController, motors: MotorParams) {
     Section("Pan and tilt")
     Setting(
         "Preview controls",
-        "Drag turns the camera while a finger drags on the picture, faster the longer the arrow. " +
-            "It needs a camera whose motors turn continuously (thingino-motors v2).",
+        "Arrows move the camera in steps. Drag turns it for as long as a finger drags on the picture, " +
+            "faster the longer the arrow; this needs a camera that can turn continuously.",
         below = {
             CompositionLocalProvider(LocalEnabled provides motors.continuous) {
                 Choice(PanControl.entries, vm.panControlNow ?: PanControl.Arrows, { it.name }) { vm.changePanControl(it) }
