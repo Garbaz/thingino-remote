@@ -1,0 +1,434 @@
+package io.github.garbaz.thinginoremote.ui
+
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import io.github.garbaz.thinginoremote.CameraController
+import io.github.garbaz.thinginoremote.Connection
+import io.github.garbaz.thinginoremote.Preset
+import kotlin.math.cos
+import kotlin.math.sin
+
+val RecordRed = Color(0xFFE53935)
+val Scrim = Color(0x99000000)
+
+/**
+ * The camera as a phone's camera app shows it: the preview fills the screen and the controls float over
+ * it.
+ */
+@Composable
+fun CameraScreen(vm: CameraController, onRecordings: () -> Unit, onSettings: () -> Unit) {
+    val snackbar = remember { SnackbarHostState() }
+    val connected = vm.connection is Connection.Connected
+
+    LaunchedEffect(vm.message) {
+        vm.message?.let {
+            vm.message = null
+            snackbar.showSnackbar(it)
+        }
+    }
+
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
+        val stream = vm.state?.streams?.firstOrNull { it.id == 1 }
+        val aspect = if (stream != null && stream.height > 0) stream.width.toFloat() / stream.height else 16f / 9f
+        val landscape = maxWidth > maxHeight
+        // In landscape the picture leaves bars at the sides, which take the controls.
+        val bar = (maxWidth - minOf(maxWidth, maxHeight * aspect)) / 2
+
+        Box(Modifier.align(Alignment.Center).aspectRatio(aspect)) {
+            val showPreview = vm.visible && connected
+            LivePreview(if (showPreview) vm.previewUri else null, Modifier.fillMaxSize())
+            if (connected && vm.motors != null) Drive(vm, Modifier.fillMaxSize())
+        }
+
+        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(12.dp)) {
+            TopBar(vm, landscape, bar, onRecordings = onRecordings, onSettings = onSettings)
+
+            Status(vm, onSettings, Modifier.align(Alignment.Center))
+
+            if (landscape) {
+                Column(
+                    Modifier.align(Alignment.CenterEnd),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    RecordButton(vm)
+                    Presets(vm)
+                    SpeedChoice(vm)
+                }
+            } else {
+                // Both sides equally wide keep the record button in the middle.
+                Row(
+                    Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(24.dp),
+                ) {
+                    Box(Modifier.width(PresetsWidth), contentAlignment = Alignment.Center) { Presets(vm) }
+                    RecordButton(vm)
+                    Box(Modifier.width(PresetsWidth), contentAlignment = Alignment.Center) { SpeedChoice(vm) }
+                }
+            }
+            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 120.dp))
+        }
+    }
+}
+
+@Composable
+private fun TopBar(vm: CameraController, landscape: Boolean, bar: Dp, onRecordings: () -> Unit, onSettings: () -> Unit) {
+    val connected = vm.connection is Connection.Connected
+    Box(Modifier.fillMaxSize()) {
+        val recordings: @Composable () -> Unit = {
+            RoundIcon(Icons.AutoMirrored.Filled.List, "Recordings", enabled = connected, onClick = onRecordings)
+        }
+        if (landscape) {
+            Column(Modifier.align(Alignment.TopStart), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                recordings()
+                if (bar >= 96.dp) CameraLabel(vm, Modifier.widthIn(max = bar - 24.dp))
+            }
+        } else {
+            Row(Modifier.align(Alignment.TopStart), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                recordings()
+                CameraLabel(vm, Modifier.widthIn(max = 240.dp))
+            }
+        }
+        RoundIcon(Icons.Default.Settings, "Settings", Modifier.align(Alignment.TopEnd), onClick = onSettings)
+    }
+}
+
+@Composable
+private fun CameraLabel(vm: CameraController, modifier: Modifier) {
+    val device = (vm.connection as? Connection.Connected)?.device ?: return
+    Column(modifier.clip(RoundedCornerShape(8.dp)).background(Scrim).padding(horizontal = 10.dp, vertical = 4.dp)) {
+        Text(
+            device.name,
+            style = MaterialTheme.typography.labelLarge,
+            color = Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(vm.settings.host, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.7f))
+    }
+}
+
+/** What stands between the app and the camera, if anything. */
+@Composable
+private fun Status(vm: CameraController, onSettings: () -> Unit, modifier: Modifier) {
+    Column(
+        modifier.padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        when (val connection = vm.connection) {
+            Connection.NotConfigured -> FilledTonalButton(onClick = onSettings) { Text("Set up camera") }
+            Connection.Disconnected -> FilledTonalButton(onClick = vm::reconnect) { Text("Connect") }
+            Connection.Connecting -> CircularProgressIndicator(color = Color.White)
+            Connection.NoLocalNetwork -> LocalNetworkRequest()
+            is Connection.Failed -> {
+                Text(connection.message, color = Color.White, textAlign = TextAlign.Center)
+                FilledTonalButton(onClick = vm::connect) { Text("Retry") }
+            }
+            is Connection.Connected -> Unit
+        }
+    }
+}
+
+@Composable
+fun RoundIcon(icon: ImageVector, label: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
+    IconButton(onClick = onClick, enabled = enabled, modifier = modifier.clip(CircleShape).background(Scrim)) {
+        Icon(icon, contentDescription = label, tint = if (enabled) Color.White else Color.Gray)
+    }
+}
+
+/**
+ * Pans and tilts while a finger drags on the picture, in the direction of the arrow from where it went
+ * down to where it is.
+ */
+@Composable
+private fun Drive(vm: CameraController, modifier: Modifier) {
+    var start by remember { mutableStateOf<Offset?>(null) }
+    var end by remember { mutableStateOf(Offset.Zero) }
+    Canvas(
+        modifier.pointerInput(vm) {
+            fun send() {
+                val v = end - (start ?: return)
+                // Screen y grows downwards, the camera's upwards.
+                vm.drive(v.x, -v.y)
+            }
+            awaitEachGesture {
+                val down = awaitFirstDown()
+                // Moved past the touch slop, it is a drag; the arrow still starts where the finger went down.
+                val moved = awaitTouchSlopOrCancellation(down.id) { change, _ -> change.consume() }
+                    ?: return@awaitEachGesture
+                start = down.position
+                end = moved.position
+                try {
+                    send()
+                    drag(moved.id) { change ->
+                        change.consume()
+                        end = change.position
+                        send()
+                    }
+                } finally {
+                    // Also when the gesture is cut off, as by leaving the screen mid-drag.
+                    start = null
+                    vm.drive(0f, 0f)
+                }
+            }
+        },
+    ) {
+        val from = start ?: return@Canvas
+        // A soft shadow under the white keeps the arrow visible on a bright picture.
+        drawArrow(from, end, Color.Black.copy(alpha = 0.4f), 8.dp.toPx())
+        drawArrow(from, end, Color.White, 4.dp.toPx())
+    }
+}
+
+private fun DrawScope.drawArrow(from: Offset, to: Offset, color: Color, width: Float) {
+    drawCircle(color, radius = width * 1.5f, center = from)
+    drawLine(color, from, to, width, StrokeCap.Round)
+    val length = (to - from).getDistance()
+    if (length < 1f) return
+    val back = (from - to) / length * 16.dp.toPx()
+    for (angle in listOf(35.0, -35.0)) {
+        val a = Math.toRadians(angle)
+        val side = Offset(
+            (back.x * cos(a) - back.y * sin(a)).toFloat(),
+            (back.x * sin(a) + back.y * cos(a)).toFloat(),
+        )
+        drawLine(color, to, to + side, width, StrokeCap.Round)
+    }
+}
+
+/**
+ * Starts and stops recording on the camera: a circle while idle, a square while recording. While the
+ * camera has not answered yet, a progress indicator runs around the ring.
+ */
+@Composable
+private fun RecordButton(vm: CameraController) {
+    val recording = vm.state?.recording == true
+    val pending = vm.recordPending
+    val enabled = vm.connection is Connection.Connected && !pending
+    val lit = vm.connection is Connection.Connected
+    val inner by animateDpAsState(if (recording) 28.dp else 56.dp, label = "record")
+    val corner by animateDpAsState(if (recording) 6.dp else 28.dp, label = "corner")
+    Box(
+        Modifier.size(72.dp).clip(CircleShape)
+            .clickable(enabled = enabled, onClickLabel = if (recording) "Stop recording" else "Start recording") {
+                vm.toggleRecording()
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (pending) {
+            CircularProgressIndicator(Modifier.matchParentSize(), color = Color.White, strokeWidth = 4.dp)
+        } else {
+            Box(Modifier.matchParentSize().border(4.dp, if (lit) Color.White else Color.Gray, CircleShape))
+        }
+        Box(Modifier.size(inner).clip(RoundedCornerShape(corner)).background(if (lit) RecordRed else Color.DarkGray))
+    }
+}
+
+private val PresetsWidth = 96.dp
+
+/**
+ * The camera's preset positions, in a menu that closes once one is chosen; hold one to delete it.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun Presets(vm: CameraController) {
+    val enabled = vm.connection is Connection.Connected && vm.motors != null
+    var open by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf<Preset?>(null) }
+    val haptics = LocalHapticFeedback.current
+    Box {
+        Pill(Icons.Default.Place, "Positions", enabled, onClick = { open = true })
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            vm.presets.forEach { preset ->
+                MenuRow(
+                    null, preset.name,
+                    onClick = { open = false; vm.goToPreset(preset) },
+                    onLongClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        open = false
+                        deleting = preset
+                    },
+                )
+            }
+            if (vm.presets.isNotEmpty()) HorizontalDivider()
+            MenuRow(Icons.Default.Add, "Save position", onClick = { open = false; saving = true })
+        }
+    }
+    if (saving) {
+        NameDialog(
+            title = "Save position",
+            initial = "",
+            confirm = "Save",
+            onDismiss = { saving = false },
+            onConfirm = { saving = false; vm.savePreset(it) },
+        )
+    }
+    deleting?.let { preset ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("Delete ${preset.name}?") },
+            confirmButton = { TextButton(onClick = { deleting = null; vm.deletePreset(preset) }) { Text("Delete") } },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+/** The speed the motors turn at while dragging: a camera setting, so its value shows. */
+@Composable
+private fun SpeedChoice(vm: CameraController) {
+    val motors = vm.motors
+    val current = motors?.speedPan ?: 0
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Pill(
+            Speed, "Motor speed",
+            enabled = vm.connection is Connection.Connected && motors != null,
+            value = current.toString(),
+            pending = vm.speedPending,
+            onClick = { open = true },
+        )
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            (MotorSpeeds + current).filter { it > 0 }.distinct().sortedDescending().forEach { speed ->
+                val chosen = motors != null && speed == motors.speedPan && speed == motors.speedTilt
+                DropdownMenuItem(
+                    text = { Text(speed.toString()) },
+                    trailingIcon = { if (chosen) Icon(Icons.Default.Check, contentDescription = "Selected") },
+                    onClick = { open = false; if (!chosen) vm.setMotorSpeed(speed) },
+                )
+            }
+        }
+    }
+}
+
+/** Steps per second to choose from; the camera's default, 900, is the fastest. */
+private val MotorSpeeds = listOf(900, 600, 400, 250, 150, 100)
+
+/**
+ * What a menu over the picture is about, its value if it holds one, and the menu's arrow. While a choice
+ * waits for the camera, a progress indicator takes the icon's place.
+ */
+@Composable
+private fun Pill(
+    icon: ImageVector,
+    label: String,
+    enabled: Boolean,
+    value: String? = null,
+    pending: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val tint = if (enabled) Color.White else Color.Gray
+    Row(
+        Modifier.clip(RoundedCornerShape(24.dp)).background(Scrim)
+            .clickable(enabled = enabled && !pending, onClickLabel = label, onClick = onClick)
+            .padding(start = 12.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (pending) {
+            CircularProgressIndicator(Modifier.size(20.dp), color = tint, strokeWidth = 2.dp)
+        } else {
+            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
+        }
+        if (value != null) Text(value, style = MaterialTheme.typography.labelLarge, color = tint, maxLines = 1)
+        Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun MenuRow(icon: ImageVector?, text: String, onClick: () -> Unit, onLongClick: (() -> Unit)? = null) {
+    Row(
+        Modifier.widthIn(min = 180.dp, max = 280.dp)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // Rows without an icon keep their text in line with those that have one.
+        Box(Modifier.size(24.dp)) { if (icon != null) Icon(icon, contentDescription = null) }
+        Text(text, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+fun NameDialog(title: String, initial: String, confirm: String, onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
+    var name by remember { mutableStateOf(initial) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true) },
+        confirmButton = { TextButton(onClick = { onConfirm(name.trim()) }, enabled = name.isNotBlank()) { Text(confirm) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}

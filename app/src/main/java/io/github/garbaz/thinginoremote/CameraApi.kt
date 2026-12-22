@@ -1,0 +1,219 @@
+package io.github.garbaz.thinginoremote
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URLEncoder
+
+data class Device(val name: String, val hostname: String, val model: String, val firmware: String)
+
+data class Stream(val id: Int, val enabled: Boolean, val width: Int, val height: Int, val recording: Boolean)
+
+/** What the camera is doing now, from /api/v1/state. */
+data class CameraState(
+    val streams: List<Stream>,
+    val dayNightRunning: String?,
+    val privacy: Boolean,
+    /** The file being written, if a recording runs. */
+    val recordingPath: String?,
+) {
+    val recording get() = streams.any { it.recording }
+}
+
+data class Position(val x: Int, val y: Int, val moving: Boolean)
+
+/** The motors' steps end to end, and the initial position the camera takes on start. */
+/** The pan and tilt range in steps, and the motors' speeds in steps per second. */
+data class MotorParams(val pan: Int, val tilt: Int, val speedPan: Int, val speedTilt: Int)
+
+data class Preset(val id: Int, val name: String, val x: Int, val y: Int)
+
+data class Entry(val name: String, val path: String, val size: Long, val time: String, val isDir: Boolean)
+
+/** The RTSP login the camera's streamer uses, for the preview. */
+data class RtspLogin(val username: String, val password: String, val port: Int)
+
+/**
+ * The parts of the camera's HTTP API this app uses, all blocking (call from Dispatchers.IO):
+ * - Thingino's agent API (/api/v1, through /x/agent.cgi) for state, settings and recording
+ * - json-motor.cgi for pan/tilt and presets, which the agent does not cover
+ * - tool-file-manager.cgi for the recordings on the SD card
+ */
+class CameraApi(val http: Http) {
+    private fun agent(path: String) = "/x/agent.cgi?agent_path=" + enc("/api/v1$path")
+
+    private fun json(method: String, path: String, body: JSONObject? = null): JSONObject {
+        val bytes = http.request(method, path, body?.toString()?.toByteArray())
+        val text = bytes.toString(Charsets.UTF_8).trim()
+        return if (text.isEmpty()) JSONObject() else JSONObject(text)
+    }
+
+    fun device(): Device = json("GET", agent("/device")).run {
+        Device(
+            name = optString("name"),
+            hostname = optString("hostname"),
+            model = optString("model"),
+            firmware = optJSONObject("software")?.optString("firmware_version").orEmpty(),
+        )
+    }
+
+    fun state(): CameraState = json("GET", agent("/state")).run {
+        val streams = optJSONArray("streams").objects().map {
+            Stream(
+                it.optInt("id"), it.optBoolean("enabled", true), it.optInt("width"), it.optInt("height"),
+                it.optBoolean("recording_active"),
+            )
+        }
+        CameraState(
+            streams = streams,
+            dayNightRunning = optJSONObject("daynight")?.optStringOrNull("running_mode"),
+            privacy = optJSONObject("privacy")?.optBoolean("enabled") ?: false,
+            recordingPath = optJSONObject("recording")?.optStringOrNull("current_path"),
+        )
+    }
+
+    /** The persisted settings, as the camera reports them. */
+    fun config(): JSONObject = json("GET", agent("/config"))
+
+    /** Partial update: only the given keys change. */
+    fun patchConfig(patch: JSONObject) {
+        json("PATCH", agent("/config"), patch)
+    }
+
+    /** Records until stopped, in files of the configured length. */
+    fun startRecording(stream: Int) {
+        json("POST", agent("/actions/record"), JSONObject().put("action", "start").put("stream_id", stream))
+    }
+
+    fun stopRecording(stream: Int) {
+        json("POST", agent("/actions/record"), JSONObject().put("action", "stop").put("stream_id", stream))
+    }
+
+    /**
+     * The video recorder's settings as its web page edits them (tool-record.cgi), with the storage
+     * manager that deletes the oldest recordings when the card fills up. "mounts" lists the choices.
+     */
+    fun recorder(): JSONObject = json("GET", "/x/tool-record.cgi").getJSONObject("data")
+
+    /** Saves all of [video] (the "video" object from [recorder], changed); the form has no partial updates. */
+    fun saveRecorder(video: JSONObject) {
+        val form = listOf(
+            "form" to "video",
+            "vr_mount" to video.optString("mount"),
+            "vr_device_path" to video.optString("device_path"),
+            "vr_filename" to video.optString("filename"),
+            "vr_channel" to video.optInt("channel").toString(),
+            "vr_duration" to video.optInt("duration", 60).toString(),
+            "vr_limit" to video.optInt("limit", 15).toString(),
+            "vr_min_free_mb" to video.optInt("min_free_mb", 500).toString(),
+            "vr_check_interval" to video.optInt("check_interval", 60).toString(),
+            "vr_autostart" to video.optBoolean("autostart").toString(),
+            "vr_cleanup_enabled" to video.optBoolean("cleanup_enabled").toString(),
+        ).joinToString("&") { (k, v) -> "$k=${enc(v)}" }
+        val bytes = http.request("POST", "/x/tool-record.cgi", form.toByteArray(), "application/x-www-form-urlencoded")
+        val response = JSONObject(bytes.toString(Charsets.UTF_8))
+        response.optJSONObject("error")?.let { throw HttpException(400, it.optString("message", "Saving failed")) }
+    }
+
+    /** "auto", "day" or "night"; the camera keeps it across restarts. */
+    fun setDayNight(mode: String) {
+        json("POST", agent("/actions/daynight"), JSONObject().put("mode", mode))
+    }
+
+    fun rtspLogin(config: JSONObject): RtspLogin? {
+        val rtsp = config.optJSONObject("backend")?.optJSONObject("raw")?.optJSONObject("rtsp") ?: return null
+        return RtspLogin(rtsp.optString("username"), rtsp.optString("password"), rtsp.optInt("port", 554))
+    }
+
+    fun rtspEndpoint(config: JSONObject, stream: Int): String =
+        config.optJSONArray("streams").objects().firstOrNull { it.optInt("id") == stream }
+            ?.optStringOrNull("rtsp_endpoint") ?: "ch$stream"
+
+    // Pan and tilt
+
+    private fun motor(query: String): JSONObject {
+        val response = json("GET", "/x/json-motor.cgi?$query")
+        if (response.optString("result") == "error" || response.optInt("code", 200) !in 200..299) {
+            throw HttpException(response.optInt("code"), response.optString("message", "Motor command failed"))
+        }
+        return response
+    }
+
+    fun motorParams(): MotorParams = json("GET", "/x/json-motor-params.cgi").toMotorParams()
+
+    /** Sets both motors' speed; the camera applies it at once and answers with its parameters. */
+    fun setMotorSpeed(speed: Int): MotorParams {
+        val form = "speed_pan=$speed&speed_tilt=$speed"
+        val bytes = http.request("POST", "/x/json-motor-params.cgi", form.toByteArray(), "application/x-www-form-urlencoded")
+        return JSONObject(bytes.toString(Charsets.UTF_8)).toMotorParams()
+    }
+
+    private fun JSONObject.toMotorParams() =
+        MotorParams(optInt("steps_pan"), optInt("steps_tilt"), optInt("speed_pan"), optInt("speed_tilt"))
+
+    fun position(): Position = motor("d=j").getJSONObject("message").run {
+        // status is "0" when the motors stand still
+        Position(optString("xpos").toInt(), optString("ypos").toInt(), optString("status") != "0")
+    }
+
+    /** Moves by [dx], [dy] steps from where the camera is. */
+    fun move(dx: Int, dy: Int) {
+        motor("d=g&x=$dx&y=$dy")
+    }
+
+    fun moveTo(x: Int, y: Int) {
+        motor("d=x&x=$x&y=$y")
+    }
+
+    fun stop() {
+        motor("d=s")
+    }
+
+    fun presets(): List<Preset> =
+        motor("d=pg").getJSONObject("message").optJSONArray("presets").objects().map {
+            Preset(it.optInt("id"), it.optString("description"), it.optInt("x"), it.optInt("y"))
+        }
+
+    fun goToPreset(id: Int) {
+        motor("d=pr&n=$id")
+    }
+
+    /** Saves the current position under the first free id. */
+    fun savePreset(name: String) {
+        motor("d=ps&description=${enc(name)}")
+    }
+
+
+    fun deletePreset(id: Int) {
+        motor("d=pd&n=$id")
+    }
+
+    // Recordings
+
+    fun list(directory: String): List<Entry> =
+        json("GET", "/x/tool-file-manager.cgi?cd=${enc(directory)}").optJSONArray("entries").objects().map {
+            Entry(
+                name = it.optString("name"),
+                path = it.optString("path"),
+                size = it.optString("size").toLongOrNull() ?: 0,
+                time = it.optString("time"),
+                isDir = it.optBoolean("is_dir"),
+            )
+        }
+
+    fun delete(path: String) {
+        http.request("POST", "/x/tool-file-manager.cgi?rm=${enc(path)}", ByteArray(0))
+    }
+
+    /** Serves the file with byte ranges, for playing and downloading. */
+    fun filePath(path: String) = "/x/tool-file-manager.cgi?play=${enc(path)}"
+
+    companion object {
+        fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
+    }
+}
+
+fun JSONArray?.objects(): List<JSONObject> =
+    if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
+
+fun JSONObject.optStringOrNull(key: String): String? =
+    if (isNull(key)) null else optString(key).takeIf { has(key) }

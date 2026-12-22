@@ -1,0 +1,103 @@
+package io.github.garbaz.thinginoremote.ui
+
+import android.net.Uri
+import androidx.annotation.OptIn
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Icon
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.rtsp.RtspMediaSource
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.delay
+
+/** The camera's substream over RTSP, muted and with as little buffering as plays smoothly. */
+@OptIn(UnstableApi::class)
+@Composable
+fun LivePreview(uri: Uri?, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    var playing by remember(uri) { mutableStateOf(false) }
+    var error by remember(uri) { mutableStateOf<String?>(null) }
+    val player = remember(uri) {
+        uri ?: return@remember null
+        // Decoder fallback: if a phone's (or the emulator's) H.264 decoder fails, try the next one.
+        ExoPlayer.Builder(context, DefaultRenderersFactory(context).setEnableDecoderFallback(true))
+            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(300, 1000, 100, 100).build())
+            .build().apply {
+                // Muted, so the sound need not be fetched or decoded at all.
+                trackSelectionParameters = trackSelectionParameters.buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true).build()
+                // TCP: no lost packets and no firewall trouble on the way back from the camera.
+                setMediaSource(RtspMediaSource.Factory().setForceUseRtpTcp(true).createMediaSource(MediaItem.fromUri(uri)))
+                playWhenReady = true
+                prepare()
+            }
+    }
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                playing = isPlaying
+                if (isPlaying) error = null
+            }
+
+            override fun onPlayerError(e: PlaybackException) {
+                error = e.errorCodeName
+            }
+        }
+        player?.addListener(listener)
+        onDispose {
+            player?.removeListener(listener)
+            player?.release()
+        }
+    }
+    // The stream drops when the camera restarts its streamer; keep trying.
+    LaunchedEffect(error) {
+        if (error != null) {
+            delay(3000)
+            player?.prepare()
+        }
+    }
+    Box(modifier.background(Color.Black), contentAlignment = Alignment.Center) {
+        if (player != null) {
+            AndroidView(
+                factory = {
+                    PlayerView(it).apply {
+                        useController = false
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        setShutterBackgroundColor(android.graphics.Color.BLACK)
+                    }
+                },
+                update = { it.player = player },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        when {
+            uri == null -> Unit
+            error != null -> Icon(Icons.Default.Warning, contentDescription = "No picture: $error", tint = Color.Gray)
+            !playing -> CircularProgressIndicator(color = Color.White)
+        }
+    }
+}

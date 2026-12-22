@@ -1,0 +1,14 @@
+# Gradle, Kotlin, native and build output
+.gradle/
+.kotlin/
+build/
+.cxx/
+.externalNativeBuild/
+local.properties
+
+# Android Studio: keep only the shared code style
+.idea/*
+!.idea/codeStyles/
+*.iml
+captures/
+.DS_Store
