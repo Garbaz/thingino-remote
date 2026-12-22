@@ -56,6 +56,11 @@ android {
         compose = true
     }
     // The dependency list AGP embeds is encrypted for Google; F-Droid and IzzyOnDroid ask to drop it.
+    testOptions {
+        // Robolectric gives Media3 the Android runtime it needs.
+        unitTests.isIncludeAndroidResources = true
+    }
+
     dependenciesInfo {
         includeInApk = false
         includeInBundle = false
@@ -73,6 +78,8 @@ dependencies {
     implementation(libs.androidx.media3.exoplayer.rtsp)
     implementation(libs.androidx.media3.ui)
     implementation(libs.aboutlibraries.compose.m3)
+    testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
 }
 
 aboutLibraries {

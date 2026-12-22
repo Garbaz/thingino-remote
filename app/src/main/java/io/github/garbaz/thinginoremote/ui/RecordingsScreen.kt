@@ -56,6 +56,7 @@ import io.github.garbaz.thinginoremote.CameraController
 import io.github.garbaz.thinginoremote.CameraDataSource
 import io.github.garbaz.thinginoremote.Entry
 import io.github.garbaz.thinginoremote.HttpException
+import io.github.garbaz.thinginoremote.RecordingExtractor
 import java.io.IOException
 import kotlinx.coroutines.launch
 
@@ -182,7 +183,7 @@ fun RecordingPlayer(vm: CameraController, entry: Entry, onClose: () -> Unit) {
     val player = remember(entry) {
         ExoPlayer.Builder(context, DefaultRenderersFactory(context).setEnableDecoderFallback(true)).build().apply {
             val uri = Uri.parse("http://${api.http.host}${api.filePath(entry.path)}")
-            setMediaSource(ProgressiveMediaSource.Factory(CameraDataSource.Factory(api.http)).createMediaSource(MediaItem.fromUri(uri)))
+            setMediaSource(ProgressiveMediaSource.Factory(CameraDataSource.Factory(api.http), RecordingExtractor.factory).createMediaSource(MediaItem.fromUri(uri)))
             playWhenReady = true
             prepare()
         }
