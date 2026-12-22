@@ -2,6 +2,9 @@ package io.github.garbaz.thinginoremote.ui
 
 import androidx.compose.material.icons.materialIcon
 import androidx.compose.material.icons.materialPath
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.addPathNodes
 
 /** Material's "arrow upward", which the core icon set lacks. */
 val ArrowUpward = materialIcon("ArrowUpward") {
@@ -19,6 +22,16 @@ val ArrowUpward = materialIcon("ArrowUpward") {
     }
 }
 
+/** Material's "link", which the core icon set lacks. */
+val Link = materialIcon("Link") {
+    addPath(
+        addPathNodes(
+            "M3.9,12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76,0 -5,2.24 -5,5s2.24,5 5,5h4v-1.9H7c-1.71,0 -3.1-1.39 -3.1-3.1z" +
+                "M8,13h8v-2H8v2zM17,7h-4v1.9h4c1.71,0 3.1,1.39 3.1,3.1s-1.39,3.1 -3.1,3.1h-4V17h4c2.76,0 5-2.24 5-5s-2.24-5 -5-5z",
+        ),
+        fill = SolidColor(Color.Black),
+    )
+}
 
 /** Material's "download", which the core icon set lacks. */
 val Download = materialIcon("Download") {

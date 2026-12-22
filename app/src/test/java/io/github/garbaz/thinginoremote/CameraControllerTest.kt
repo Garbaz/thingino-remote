@@ -4,6 +4,8 @@ import android.os.Looper
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.URLDecoder
+import java.time.Duration
+import java.util.concurrent.CountDownLatch
 import kotlin.concurrent.thread
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -61,7 +63,7 @@ class CameraControllerTest {
         val end = System.currentTimeMillis() + 10_000
         while (!condition()) {
             assertTrue("Timed out: $what", System.currentTimeMillis() < end)
-            shadowOf(Looper.getMainLooper()).idle()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(5))
             Thread.sleep(5)
         }
     }
@@ -80,7 +82,7 @@ class CameraControllerTest {
         controller.saveCamera(null, camera { if ("motor" in it) missing else normal(it) }, "key")
         until("preview") { controller.previewUri != null }
         controller.setUiVisible(true)
-        repeat(20) { shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(1)); Thread.sleep(20) }
+        repeat(20) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1)); Thread.sleep(20) }
         assertTrue(connected())
         assertNull(controller.motors)
         assertNull(controller.message)
@@ -126,10 +128,25 @@ class CameraControllerTest {
         assertEquals(second, reloaded.selected?.host)
 
         controller.deleteCamera(controller.camera!!.id)
-        until("first again") { controller.motors != null }
         assertEquals(first, controller.camera?.host)
+        assertEquals(Connection.Disconnected, controller.connection)
+        controller.switchTo(controller.camera!!.id)
+        until("first again") { controller.motors != null }
         controller.deleteCamera(controller.camera!!.id)
         assertEquals(Connection.NotConfigured, controller.connection)
+    }
+
+    @Test
+    fun disconnectingLastsUntilTheCameraAnswered() {
+        val answer = CountDownLatch(1)
+        controller.saveCamera(null, camera { if ("/state" in it) answer.await(); normal(it) }, "key")
+        until("presets") { controller.presets.isNotEmpty() }
+        controller.disconnect()
+        assertEquals(Connection.Disconnected, controller.connection)
+        assertEquals(controller.camera?.id, controller.disconnecting)
+        answer.countDown()
+        until("disconnected") { controller.disconnecting == null }
+        assertNull(controller.state)
     }
 
     @Test

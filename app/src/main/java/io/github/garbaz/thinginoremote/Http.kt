@@ -8,6 +8,7 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.util.concurrent.atomic.AtomicInteger
 
 /** The camera answered, but not with what was asked for; the connection itself is fine. */
 open class AnswerException(message: String, cause: Throwable? = null) : IOException(message, cause)
@@ -90,8 +91,22 @@ class Http(val host: String, private val token: String) {
         }
     }
 
+    private val requests = AtomicInteger()
+
+    /** The camera still owes an answer. */
+    val waiting get() = requests.get() > 0
+
     /** The whole body; throws [HttpException] for a status other than 2xx. */
-    fun request(method: String, path: String, body: ByteArray? = null, contentType: String? = null): ByteArray =
+    fun request(method: String, path: String, body: ByteArray? = null, contentType: String? = null): ByteArray {
+        requests.incrementAndGet()
+        try {
+            return exchange(method, path, body, contentType)
+        } finally {
+            requests.decrementAndGet()
+        }
+    }
+
+    private fun exchange(method: String, path: String, body: ByteArray?, contentType: String?): ByteArray =
         open(method, path, body, contentType).use { response ->
             val bytes = try {
                 readAll(response.body, response.contentLength)

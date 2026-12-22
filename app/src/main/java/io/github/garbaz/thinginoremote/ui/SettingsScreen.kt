@@ -4,6 +4,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,8 +22,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -36,22 +36,21 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedIconButton
 import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RichTooltip
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -64,6 +63,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TooltipAnchorPosition
 import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -77,11 +77,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
@@ -113,9 +115,6 @@ import org.json.JSONObject
 private sealed interface SubPage {
     data object Licenses : SubPage
     data object Log : SubPage
-
-    /** Of [camera], or of a new one if null. */
-    data class Camera(val camera: SavedCamera?) : SubPage
 }
 
 /** Full-screen settings page: the camera's settings as a list, one [Setting] each. */
@@ -123,17 +122,15 @@ private sealed interface SubPage {
 fun SettingsScreen(vm: CameraController, onBack: () -> Unit) {
     // Outside the branch below, so the position is kept while another page is open.
     val scroll = rememberScrollState()
-    // Without a camera, there is only one to add.
-    var sub by remember { mutableStateOf<SubPage?>(if (vm.camera == null) SubPage.Camera(null) else null) }
-    when (val page = sub) {
+    var sub by remember { mutableStateOf<SubPage?>(null) }
+    when (sub) {
         null -> Unit
         SubPage.Licenses -> return LicensesScreen(onBack = { sub = null })
         SubPage.Log -> return LogScreen(onBack = { sub = null })
-        is SubPage.Camera -> return CameraPage(vm, page.camera, onBack = { sub = null })
     }
     Page("Settings", onBack, loading = vm.applying, snackbar = rememberMessages(vm)) { padding ->
         Column(Modifier.padding(padding).verticalScroll(scroll).padding(bottom = 32.dp)) {
-            CamerasSection(vm, onEdit = { sub = SubPage.Camera(it) }, onAdd = { sub = SubPage.Camera(null) })
+            CamerasSection(vm)
             if (vm.connection is Connection.Connected) {
                 // While a change is applied, the controls wait for the camera's answer.
                 CompositionLocalProvider(LocalEnabled provides !vm.applying) {
@@ -152,74 +149,101 @@ fun SettingsScreen(vm: CameraController, onBack: () -> Unit) {
     }
 }
 
-/** The saved cameras, one of them in use, and how the connection to that one is. */
+/** The saved cameras, each with a button that connects to it, at most one at a time, or disconnects. */
 @Composable
-private fun CamerasSection(vm: CameraController, onEdit: (SavedCamera) -> Unit, onAdd: () -> Unit) {
-    Section("Cameras")
-    val current = vm.camera
-    Column(Modifier.selectableGroup()) {
-        vm.cameras.all.forEach { camera ->
-            val selected = camera.id == current?.id
-            ListItem(
-                Modifier.selectable(selected, role = Role.RadioButton) { if (!selected) vm.switchTo(camera.id) },
-                leadingContent = { RadioButton(selected, onClick = null) },
-                supportingContent = { OneLine(camera.host) },
-                trailingContent = {
-                    IconButton(onClick = { onEdit(camera) }) { Icon(Icons.Default.Edit, contentDescription = "Edit") }
-                },
-            ) { Text(camera.label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-        }
-    }
-    ListItem(
-        Modifier.clickable(onClick = onAdd),
-        leadingContent = { Icon(Icons.Default.Add, contentDescription = null) },
-    ) { Text("Add camera") }
-    if (current != null) ConnectionRow(vm, current)
-}
-
-@Composable
-private fun ConnectionRow(vm: CameraController, camera: SavedCamera) {
-    var disconnecting by remember { mutableStateOf(false) }
+private fun CamerasSection(vm: CameraController) {
+    // Without a camera, there is only one to add.
+    var adding by remember { mutableStateOf(vm.camera == null) }
+    var editing by remember { mutableStateOf<SavedCamera?>(null) }
     val connection = vm.connection
-    val failed = connection is Connection.Failed || connection == Connection.NoLocalNetwork
-    Row(
-        Modifier.padding(horizontal = PageMargin, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        when (connection) {
-            is Connection.Connected -> FilledTonalButton(onClick = { disconnecting = true }) {
-                Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
-                Text("Connected", Modifier.padding(start = ButtonDefaults.IconSpacing), maxLines = 1)
+    Section("Cameras")
+    vm.cameras.all.forEach { camera ->
+        val link = when {
+            camera.id == vm.camera?.id && connection != Connection.Disconnected -> when (connection) {
+                is Connection.Connected -> LinkState.Connected
+                Connection.Connecting -> LinkState.Connecting
+                else -> LinkState.Failed
             }
-            Connection.Connecting -> FilledTonalButton(onClick = {}, enabled = false) { Text("Connecting", maxLines = 1) }
-            else -> {
-                val connect = rememberLocalNetworkAccess(vm) { vm.reconnect() }
-                Button(onClick = connect) { Text("Connect", maxLines = 1) }
-            }
+            camera.id == vm.disconnecting -> LinkState.Disconnecting
+            else -> LinkState.Off
         }
-        OneLine(
-            when (connection) {
-                is Connection.Connected -> connection.device.model
-                is Connection.Failed -> connection.message
-                Connection.NoLocalNetwork -> "No access to the local network"
-                else -> ""
+        val status = when (link) {
+            LinkState.Off -> null
+            LinkState.Failed -> (connection as? Connection.Failed)?.message ?: "No access to the local network"
+            else -> link.name
+        }
+        val connect = rememberLocalNetworkAccess(vm) { vm.switchTo(camera.id) }
+        ListItem(
+            leadingContent = {
+                LinkButton(link, camera.label) {
+                    when {
+                        link == LinkState.Off || link == LinkState.Disconnecting -> connect()
+                        // Asks for the access again.
+                        connection == Connection.NoLocalNetwork -> connect()
+                        else -> vm.disconnect()
+                    }
+                }
             },
-            Modifier.weight(1f),
-            color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+            supportingContent = {
+                OneLine(
+                    listOfNotNull(camera.host, status).joinToString(" · "),
+                    color = if (link == LinkState.Failed) MaterialTheme.colorScheme.error else Color.Unspecified,
+                )
+            },
+            trailingContent = {
+                IconButton(onClick = { editing = camera }) { Icon(Icons.Default.Edit, contentDescription = "Edit") }
+            },
+        ) { Text(camera.label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
     }
-    // Connect asks again, until Android stops asking.
+    // The button asks again, until Android stops asking.
     if (connection == Connection.NoLocalNetwork) {
         Box(Modifier.padding(horizontal = PageMargin)) { AppSettingsButton() }
     }
-    if (disconnecting) {
-        AlertDialog(
-            onDismissRequest = { disconnecting = false },
-            title = { Text("Disconnect from ${camera.label}?") },
-            confirmButton = { TextButton(onClick = { disconnecting = false; vm.disconnect() }) { Text("Disconnect") } },
-            dismissButton = { TextButton(onClick = { disconnecting = false }) { Text("Cancel") } },
-        )
+    ListItem(
+        Modifier.clickable { adding = true },
+        // As wide as the cameras' buttons.
+        leadingContent = {
+            Box(Modifier.minimumInteractiveComponentSize(), contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.Add, contentDescription = null)
+            }
+        },
+    ) { Text("Add camera") }
+    if (adding) CameraDialog(vm, null, onDismiss = { adding = false })
+    editing?.let { CameraDialog(vm, it, onDismiss = { editing = null }) }
+}
+
+private enum class LinkState { Off, Connecting, Connected, Disconnecting, Failed }
+
+/**
+ * Connects to a camera and disconnects from it: a ring that turns while either is under way, and is filled
+ * while connected.
+ */
+@Composable
+private fun LinkButton(link: LinkState, camera: String, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val underWay = link == LinkState.Connecting || link == LinkState.Disconnecting
+    val fill by animateColorAsState(if (link == LinkState.Connected) colors.primary else Color.Transparent, label = "fill")
+    val ring = when (link) {
+        LinkState.Failed -> colors.error
+        LinkState.Off -> colors.outline
+        // The turning ring takes its place.
+        else -> Color.Transparent
+    }
+    val icon = when (link) {
+        LinkState.Connected -> colors.onPrimary
+        LinkState.Failed -> colors.error
+        else -> colors.onSurfaceVariant
+    }
+    Box(contentAlignment = Alignment.Center) {
+        OutlinedIconButton(
+            onClick = onClick,
+            colors = IconButtonDefaults.outlinedIconButtonColors(containerColor = fill, contentColor = icon),
+            border = BorderStroke(2.dp, ring),
+        ) {
+            val action = if (link == LinkState.Off || link == LinkState.Disconnecting) "Connect to" else "Disconnect from"
+            Icon(Link, contentDescription = "$action $camera")
+        }
+        if (underWay) CircularProgressIndicator(Modifier.size(40.dp), strokeWidth = 2.dp)
     }
 }
 
@@ -236,7 +260,7 @@ private fun rememberLocalNetworkAccess(vm: CameraController, then: () -> Unit): 
 
 /** The address and API key of [camera], or of a new one if null. */
 @Composable
-private fun CameraPage(vm: CameraController, camera: SavedCamera?, onBack: () -> Unit) {
+private fun CameraDialog(vm: CameraController, camera: SavedCamera?, onDismiss: () -> Unit) {
     var address by remember { mutableStateOf(camera?.host.orEmpty()) }
     // An address copied from the browser comes with more than the host.
     val host = address.trim().removePrefix("http://").substringBefore('/')
@@ -247,69 +271,68 @@ private fun CameraPage(vm: CameraController, camera: SavedCamera?, onBack: () ->
     val complete = host.isNotEmpty() && key.isNotEmpty()
     val save = rememberLocalNetworkAccess(vm) {
         vm.saveCamera(camera?.id, host, key)
-        onBack()
-    }
-    Page(
-        if (camera == null) "Add camera" else "Edit camera",
-        onBack,
-        actions = {
-            if (camera != null) {
-                IconButton(onClick = { deleting = true }) { Icon(Icons.Outlined.Delete, contentDescription = "Delete") }
-            }
-        },
-    ) { padding ->
-        Column(
-            Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(PageMargin),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            OutlinedTextField(
-                address, { address = it },
-                label = { Text("Address") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            OutlinedSecureTextField(
-                keyField,
-                label = { Text("API key") },
-                textObfuscationMode = if (showKey) TextObfuscationMode.Visible else TextObfuscationMode.RevealLastTyped,
-                trailingIcon = { TextButton(onClick = { showKey = !showKey }) { Text(if (showKey) "Hide" else "Show") } },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
-                onKeyboardAction = { if (complete) save() },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            // The path links to the web interface's page with the key, at the address entered above.
-            val path = "Settings → Web Interface → API Access"
-            Text(
-                buildAnnotatedString {
-                    append("In the web interface: ")
-                    if (host.isEmpty()) {
-                        append(path)
-                    } else {
-                        val link = TextLinkStyles(SpanStyle(color = MaterialTheme.colorScheme.primary))
-                        withLink(LinkAnnotation.Url("http://$host/config-webui.html#api_key_display", link)) { append(path) }
-                    }
-                },
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Button(onClick = save, enabled = complete, modifier = Modifier.padding(top = 8.dp)) {
-                Text(if (camera == null) "Connect" else "Save", maxLines = 1)
-            }
-        }
+        onDismiss()
     }
     if (deleting && camera != null) {
         AlertDialog(
-            onDismissRequest = { deleting = false },
+            onDismissRequest = onDismiss,
             title = { Text("Delete ${camera.label}?") },
-            confirmButton = {
-                TextButton(onClick = { vm.deleteCamera(camera.id); onBack() }) { Text("Delete") }
-            },
-            dismissButton = { TextButton(onClick = { deleting = false }) { Text("Cancel") } },
+            confirmButton = { TextButton(onClick = { vm.deleteCamera(camera.id); onDismiss() }) { Text("Delete") } },
+            dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
         )
+        return
     }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(if (camera == null) "Add camera" else "Edit camera", Modifier.weight(1f), maxLines = 1)
+                if (camera != null) {
+                    IconButton(onClick = { deleting = true }) { Icon(Icons.Outlined.Delete, contentDescription = "Delete") }
+                }
+            }
+        },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                OutlinedTextField(
+                    address, { address = it },
+                    label = { Text("Address") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedSecureTextField(
+                    keyField,
+                    label = { Text("API key") },
+                    textObfuscationMode = if (showKey) TextObfuscationMode.Visible else TextObfuscationMode.RevealLastTyped,
+                    trailingIcon = { TextButton(onClick = { showKey = !showKey }) { Text(if (showKey) "Hide" else "Show") } },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                    onKeyboardAction = { if (complete) save() },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                // Where the web interface has the key; links there once the address is entered.
+                val path = "Settings → Web Interface → API Access"
+                Text(
+                    buildAnnotatedString {
+                        if (host.isEmpty()) {
+                            append(path)
+                        } else {
+                            val link = TextLinkStyles(SpanStyle(color = MaterialTheme.colorScheme.primary))
+                            withLink(LinkAnnotation.Url("http://$host/config-webui.html#api_key_display", link)) { append(path) }
+                        }
+                    },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = save, enabled = complete) { Text(if (camera == null) "Connect" else "Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 /** The camera's video recorder, in the terms of its web interface. */
@@ -689,10 +712,10 @@ private fun About(vm: CameraController, onLicenses: () -> Unit, onLog: () -> Uni
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-            Link("Report an issue") { reporting = true }
-            Link("Log", onLog)
-            Link("Source code") { open(REPOSITORY) }
-            Link("Open source licenses", onLicenses)
+            TextLink("Report an issue") { reporting = true }
+            TextLink("Log", onLog)
+            TextLink("Source code") { open(REPOSITORY) }
+            TextLink("Open source licenses", onLicenses)
         }
     }
     if (reporting) {
@@ -708,6 +731,6 @@ private fun About(vm: CameraController, onLicenses: () -> Unit, onLog: () -> Uni
 }
 
 @Composable
-private fun Link(text: String, onClick: () -> Unit) {
+private fun TextLink(text: String, onClick: () -> Unit) {
     TextButton(onClick = onClick, contentPadding = PaddingValues(0.dp)) { Text(text, maxLines = 1) }
 }

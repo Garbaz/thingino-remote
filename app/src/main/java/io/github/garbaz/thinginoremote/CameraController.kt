@@ -148,6 +148,7 @@ class CameraController(private val app: Application) {
         if (old == null) switchTo(saved.id) else if (saved.id == camera?.id) reconnect()
     }
 
+    /** Connects to the camera [id], instead of the one before. */
     fun switchTo(id: Int) {
         save(cameras.select(id))
         reconnect()
@@ -156,7 +157,8 @@ class CameraController(private val app: Application) {
     fun deleteCamera(id: Int) {
         val current = camera?.id == id
         save(cameras.without(id))
-        if (current) connect()
+        // Not on to another camera by itself.
+        if (current) disconnect()
     }
 
     /** Connects again after [disconnect]; remembered across app starts. */
@@ -175,6 +177,7 @@ class CameraController(private val app: Application) {
         session = SupervisorJob()
         busy = false; applying = false; recordPending = false
         val camera = camera
+        leave(next = camera?.id.takeUnless { settings.disconnected })
         state = null; position = null; motors = null; presets = emptyList(); config = null; recorder = null
         previewUri = null
         if (camera == null) {
@@ -194,6 +197,7 @@ class CameraController(private val app: Application) {
         }
         val api = CameraApi(Http(camera.host, camera.apiKey))
         this.api = api
+        apiCamera = camera.id
         connection = Connection.Connecting
         launchInSession {
             try {
@@ -204,6 +208,24 @@ class CameraController(private val app: Application) {
             } catch (e: IOException) {
                 connection = Connection.Failed(describe(e))
             }
+        }
+    }
+
+    /** The camera [api] is for. */
+    private var apiCamera: Int? = null
+
+    /** The camera just disconnected from, by id, while its last answers are on their way. */
+    var disconnecting by mutableStateOf<Int?>(null); private set
+
+    /** Lets the camera connected so far finish, unless it is the [next] one as well. */
+    private fun leave(next: Int?) {
+        val old = api ?: return
+        val id = apiCamera
+        if (id == next) return
+        disconnecting = id
+        scope.launch {
+            withTimeoutOrNull(LEAVE_MS) { while (old.http.waiting) delay(50) }
+            if (disconnecting == id) disconnecting = null
         }
     }
 
@@ -617,6 +639,7 @@ class CameraController(private val app: Application) {
 
     companion object {
         private const val STATE_INTERVAL_MS = 5_000L
+        private const val LEAVE_MS = 5_000L
         private const val LEASE_MS = 2_000
         private const val RENEW_MS = 250L
         private const val MAX_DEPTH = 8
