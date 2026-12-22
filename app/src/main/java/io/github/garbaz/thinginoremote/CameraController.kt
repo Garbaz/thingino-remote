@@ -358,7 +358,13 @@ class CameraController(private val app: Application) {
     private val video get() = recorder?.optJSONObject("video")
 
     /** The stream the camera records, as set in its recording settings. */
-    val recordStream get() = video?.optInt("channel", 0) ?: 0
+    /** Where prudynt's recorder page is missing (raptor), the agent's recording settings. */
+    private val storage get() = config?.optJSONObject("storage")?.takeIf { recorder == null }
+
+    val recordStream: Int
+        get() = video?.optInt("channel", 0)
+            ?: storage?.takeUnless { it.isNull("channel") }?.optInt("channel")
+            ?: 0
 
     /** Starts or stops recording; [recordPending] until the camera's state says it happened. */
     fun toggleRecording() {
@@ -414,6 +420,12 @@ class CameraController(private val app: Application) {
     }
 
     /** Changes some of the camera's settings and reloads them. */
+    /** Changes one of the agent's recording settings (storage/<[name]>), then reads the settings back. */
+    fun setStorage(name: String, key: String, value: Any) = apply("Recording settings") {
+        io { it.setSetting("storage/$name", key, value) }
+        config = io { it.config() }
+    }
+
     fun patchConfig(patch: JSONObject) = apply("Settings") {
         io { it.patchConfig(patch) }
         config = io { it.config() }
@@ -439,6 +451,7 @@ class CameraController(private val app: Application) {
             ?: DEFAULT_MOUNT
 
     fun recordRoot(): String {
+        storage?.optStringOrNull("device_path")?.let { return it.trimEnd('/') }
         val mount = recordMount()
         val hostname = (connection as? Connection.Connected)?.device?.hostname.orEmpty()
         val sub = video?.optString("device_path").orEmpty().replace("%hostname", hostname).trim('/')

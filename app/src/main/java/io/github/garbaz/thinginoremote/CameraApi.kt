@@ -92,6 +92,11 @@ class CameraApi(val http: Http) {
         json("PATCH", agent("/config"), patch)
     }
 
+    /** Changes one setting the agent has its own endpoint for, such as "storage/channel". */
+    fun setSetting(path: String, key: String, value: Any) {
+        json("PATCH", agent("/settings/$path"), JSONObject().put(key, value))
+    }
+
     /** Records until stopped, in files of the configured length. */
     fun startRecording(stream: Int) {
         json("POST", agent("/actions/record"), JSONObject().put("action", "start").put("stream_id", stream))
