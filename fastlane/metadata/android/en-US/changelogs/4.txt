@@ -1,0 +1,1 @@
+- Connect to a camera and disconnect with the link icon beside it, which shows how the connection stands
