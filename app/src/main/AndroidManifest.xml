@@ -6,12 +6,11 @@
     <!-- Android 17 and later: the local network, where the camera is, needs this as well. -->
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
 
-    <!-- usesCleartextTraffic: Thingino serves plain HTTP on the local network. -->
+    <!-- allowBackup: the API keys, which give full access to the cameras, stay on the phone.
+         usesCleartextTraffic: Thingino serves plain HTTP on the local network. -->
     <application
         android:name=".App"
-        android:allowBackup="true"
-        android:dataExtractionRules="@xml/data_extraction_rules"
-        android:fullBackupContent="@xml/backup_rules"
+        android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"

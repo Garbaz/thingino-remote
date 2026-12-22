@@ -55,7 +55,7 @@ class CameraApi(val http: Http) {
         return try {
             JSONObject(text)
         } catch (e: org.json.JSONException) {
-            throw NotJsonException(path)
+            throw NotJsonException(path).also { AppLog.warn(it.message.orEmpty()) }
         }
     }
 
@@ -87,7 +87,6 @@ class CameraApi(val http: Http) {
     /** The persisted settings, as the camera reports them. */
     fun config(): JSONObject = json("GET", agent("/config"))
 
-    /** Partial update: only the given keys change. */
     /** Changes one setting through its own endpoint, such as "image/anti-flicker" or "storage/channel". */
     fun setSetting(path: String, key: String, value: Any) {
         json("PATCH", agent("/settings/$path"), JSONObject().put(key, value))
@@ -161,8 +160,13 @@ class CameraApi(val http: Http) {
         return response
     }
 
-    fun motorParams(): MotorParams {
-        val params = json("GET", "/x/json-motor-params.cgi")
+    /** Null where the camera has no motors: the page comes with Thingino's motor daemon. */
+    fun motorParams(): MotorParams? {
+        val params = try {
+            json("GET", "/x/json-motor-params.cgi")
+        } catch (e: NotJsonException) {
+            return null
+        }
         // Only the newer motor daemon (thingino-motors v2) reports whether a continuous move runs.
         val continuous = motor("d=j").getJSONObject("message").has("continuous")
         return MotorParams(params.optInt("steps_pan"), params.optInt("steps_tilt"), continuous)
@@ -197,7 +201,6 @@ class CameraApi(val http: Http) {
         motor("d=s")
     }
 
-
     fun presets(): List<Preset> =
         motor("d=pg").getJSONObject("message").optJSONArray("presets").objects().map {
             Preset(it.optInt("id"), it.optString("description"), it.optInt("x"), it.optInt("y"))
@@ -211,7 +214,6 @@ class CameraApi(val http: Http) {
     fun savePreset(name: String) {
         motor("d=ps&description=${enc(name)}")
     }
-
 
     fun deletePreset(id: Int) {
         motor("d=pd&n=$id")

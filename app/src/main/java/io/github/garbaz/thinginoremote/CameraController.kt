@@ -6,12 +6,12 @@ import android.net.Uri
 import android.os.Environment
 import android.os.SystemClock
 import android.provider.MediaStore
-import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.IOException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -46,7 +46,29 @@ sealed interface Connection {
  */
 class CameraController(private val app: Application) {
     val settings = Settings(app)
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    // Nothing a camera answers may end the app: what no one caught is logged and shown.
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, e ->
+            AppLog.warn("Unexpected error", e)
+            message = "Unexpected error: ${e.message ?: e.javaClass.simpleName}"
+        },
+    )
+
+    /** What is asked of the current camera; connecting anew ends it, so no late answer mixes with the next camera's. */
+    private var session = SupervisorJob()
+
+    private fun launchInSession(block: suspend CoroutineScope.() -> Unit) = scope.launch(session, block = block)
+
+    var cameras by mutableStateOf(settings.cameras); private set
+
+    /** The camera the app talks to. */
+    val camera get() = cameras.selected
+
+    private fun save(cameras: Cameras) {
+        settings.cameras = cameras
+        this.cameras = cameras
+    }
 
     var connection by mutableStateOf<Connection>(Connection.NotConfigured); private set
 
@@ -58,10 +80,13 @@ class CameraController(private val app: Application) {
         localNetworkAllowed = allowed
         connect()
     }
+
     var api by mutableStateOf<CameraApi?>(null); private set
 
     var state by mutableStateOf<CameraState?>(null); private set
     var position by mutableStateOf<Position?>(null); private set
+
+    /** Null until known, and where the camera has none. */
     var motors by mutableStateOf<MotorParams?>(null); private set
     var presets by mutableStateOf<List<Preset>>(emptyList()); private set
 
@@ -112,10 +137,26 @@ class CameraController(private val app: Application) {
         this.step = step
     }
 
-    fun configure(host: String, apiKey: String) {
-        settings.host = host.trim()
-        settings.apiKey = apiKey.trim()
+    /** Saves the camera [id], or a new one if null. A new one, and the current one when changed, is connected. */
+    fun saveCamera(id: Int?, host: String, apiKey: String) {
+        val old = cameras.all.firstOrNull { it.id == id }
+        // At another address there may be another camera.
+        val name = old?.takeIf { it.host == host }?.name.orEmpty()
+        val saved = SavedCamera(old?.id ?: cameras.nextId, host, apiKey, name)
+        if (saved == old) return
+        save(cameras.with(saved))
+        if (old == null) switchTo(saved.id) else if (saved.id == camera?.id) reconnect()
+    }
+
+    fun switchTo(id: Int) {
+        save(cameras.select(id))
         reconnect()
+    }
+
+    fun deleteCamera(id: Int) {
+        val current = camera?.id == id
+        save(cameras.without(id))
+        if (current) connect()
     }
 
     /** Connects again after [disconnect]; remembered across app starts. */
@@ -129,13 +170,14 @@ class CameraController(private val app: Application) {
         connect()
     }
 
-
     fun connect() {
-        val host = settings.host
-        val key = settings.apiKey
+        session.cancel()
+        session = SupervisorJob()
+        busy = false; applying = false; recordPending = false
+        val camera = camera
         state = null; position = null; motors = null; presets = emptyList(); config = null; recorder = null
         previewUri = null
-        if (host.isEmpty() || key.isEmpty()) {
+        if (camera == null) {
             api = null
             connection = Connection.NotConfigured
             return
@@ -150,17 +192,17 @@ class CameraController(private val app: Application) {
             connection = Connection.NoLocalNetwork
             return
         }
-        val api = CameraApi(Http(host, key))
+        val api = CameraApi(Http(camera.host, camera.apiKey))
         this.api = api
         connection = Connection.Connecting
-        scope.launch {
+        launchInSession {
             try {
                 val device = io { api.device() }
-                if (this@CameraController.api !== api) return@launch
                 connection = Connection.Connected(device)
-                refreshAll()
+                save(cameras.with(camera.copy(name = device.name)))
+                load(api)
             } catch (e: IOException) {
-                if (this@CameraController.api === api) connection = Connection.Failed(describe(e))
+                connection = Connection.Failed(describe(e))
             }
         }
     }
@@ -181,7 +223,7 @@ class CameraController(private val app: Application) {
                         lastState = now
                         poll({ it.state() }) { state = it }
                     }
-                    poll({ it.position() }) { position = it }
+                    if (motors != null) poll({ it.position() }) { position = it }
                 } else if (connection is Connection.Failed) {
                     connect()
                 }
@@ -190,43 +232,59 @@ class CameraController(private val app: Application) {
         }
     }
 
-    /** Reads [fetch] from the current camera into [apply]; a failure means the connection is lost. */
+    /** The last answer the polling could not use, shown once and not at every turn. */
+    private var pollError: String? = null
+
+    /** Reads [fetch] from the current camera into [apply]; without an answer, the connection is lost. */
     private suspend fun <T> poll(fetch: (CameraApi) -> T, apply: (T) -> Unit) {
         val api = api ?: return
         try {
             val value = io { fetch(api) }
             if (this.api === api) apply(value)
+        } catch (e: AnswerException) {
+            if (this.api !== api || e.message == pollError) return
+            if (e is HttpException && e.code == 401) {
+                connection = Connection.Failed(describe(e))
+                return
+            }
+            pollError = e.message
+            message = describe(e)
         } catch (e: IOException) {
-            Log.w(TAG, "Polling failed", e)
             if (this.api === api) connection = Connection.Failed(describe(e))
         }
     }
 
-    suspend fun refreshAll() {
-        val api = api ?: return
-        try {
-            val c = io { api.config() }
-            val rec = io { api.recorder() }
-            val r = io { api.motorParams() }
-            val list = io { api.presets() }
-            val s = io { api.state() }
-            if (this.api !== api) return
-            config = c
-            recorder = rec
-            motors = r
-            presets = list
-            state = s
-            // The substream's address as the camera reports it, else put together from prudynt's settings.
-            previewUri = s.streams.firstOrNull { it.id == 1 }?.rtspUrl?.let(Uri::parse)
-                ?: api.rtspLogin(c)?.let { login ->
-                    val host = api.http.host.substringBefore(':')
-                    val user = Uri.encode(login.username) + ":" + Uri.encode(login.password)
-                    Uri.parse("rtsp://$user@$host:${login.port}/${api.rtspEndpoint(c, 1)}")
-                }
-            poll({ it.position() }) { position = it }
-        } catch (e: IOException) {
-            if (this.api === api) connection = Connection.Failed(describe(e))
+    /** The stream the preview shows: the substream, or where that is off the first there is. */
+    val previewStream: Stream?
+        get() = state?.streams.orEmpty().filter { it.enabled }.let { on -> on.firstOrNull { it.id == 1 } ?: on.firstOrNull() }
+
+    /**
+     * Reads everything about the camera. Cameras and firmware versions differ: a part the camera answers
+     * with an error is reported and left out, and the rest still works.
+     */
+    private suspend fun load(api: CameraApi) {
+        pollError = null
+        config = part("Settings") { api.config() }
+        recorder = part("Recording settings") { api.recorder() }
+        motors = part("Motors") { api.motorParams() }
+        if (motors != null) presets = part("Positions") { api.presets() }.orEmpty()
+        state = part("State") { api.state() }
+        // The address as the camera reports it, else put together from prudynt's settings.
+        previewUri = previewStream?.rtspUrl?.let(Uri::parse) ?: config?.let { c ->
+            api.rtspLogin(c)?.let { login ->
+                val host = api.http.host.substringBefore(':')
+                val user = Uri.encode(login.username) + ":" + Uri.encode(login.password)
+                Uri.parse("rtsp://$user@$host:${login.port}/${api.rtspEndpoint(c, previewStream?.id ?: 1)}")
+            }
         }
+        if (motors != null) poll({ it.position() }) { position = it }
+    }
+
+    private suspend fun <T> part(what: String, fetch: () -> T?): T? = try {
+        io(fetch)
+    } catch (e: AnswerException) {
+        fail(what, e)
+        null
     }
 
     // Commands. Each runs one at a time; failures become a message.
@@ -236,14 +294,14 @@ class CameraController(private val app: Application) {
         val api = api ?: return
         if (busy) return
         busy = true
-        scope.launch {
+        launchInSession {
             try {
                 block(api)
-                poll({ it.position() }) { position = it }
+                if (motors != null) poll({ it.position() }) { position = it }
             } catch (e: IOException) {
-                message = "$what: ${describe(e)}"
+                fail(what, e)
             } finally {
-                busy = false
+                if (this@CameraController.api === api) busy = false
             }
         }
     }
@@ -303,7 +361,7 @@ class CameraController(private val app: Application) {
         if (driver?.isActive == true) return
         val api = api ?: return
         val previousStop = stopping
-        driver = scope.launch {
+        driver = launchInSession {
             try {
                 previousStop?.join()
                 while (true) {
@@ -311,7 +369,7 @@ class CameraController(private val app: Application) {
                     withTimeoutOrNull(RENEW_MS) { driveChanged.receive() }
                 }
             } catch (e: IOException) {
-                message = "Move: ${describe(e)}"
+                fail("Move", e)
             }
         }
     }
@@ -327,7 +385,7 @@ class CameraController(private val app: Application) {
                 io { api.stop() }
                 poll({ it.position() }) { position = it }
             } catch (e: IOException) {
-                message = "Stop: ${describe(e)}"
+                fail("Stop", e)
             }
         }
     }
@@ -341,7 +399,7 @@ class CameraController(private val app: Application) {
             try {
                 io { api.stop() }
             } catch (e: IOException) {
-                message = "Stop: ${describe(e)}"
+                fail("Stop", e)
             }
         }
     }
@@ -360,10 +418,10 @@ class CameraController(private val app: Application) {
 
     private val video get() = recorder?.optJSONObject("video")
 
-    /** The stream the camera records, as set in its recording settings. */
     /** Where prudynt's recorder page is missing (raptor), the agent's recording settings. */
     private val storage get() = config?.optJSONObject("storage")?.takeIf { recorder == null }
 
+    /** The stream the camera records, as set in its recording settings. */
     val recordStream: Int
         get() = video?.optInt("channel", 0)
             ?: storage?.takeUnless { it.isNull("channel") }?.optInt("channel")
@@ -375,7 +433,7 @@ class CameraController(private val app: Application) {
         val s = state ?: return
         if (recordPending) return
         recordPending = true
-        scope.launch {
+        launchInSession {
             try {
                 if (s.recording) {
                     s.streams.filter { it.recording }.forEach { io { api.stopRecording(it.id) } }
@@ -384,9 +442,9 @@ class CameraController(private val app: Application) {
                 }
                 state = io { api.state() }
             } catch (e: IOException) {
-                message = "${if (s.recording) "Stop" else "Start"} recording: ${describe(e)}"
+                fail("${if (s.recording) "Stop" else "Start"} recording", e)
             } finally {
-                recordPending = false
+                if (this@CameraController.api === api) recordPending = false
             }
         }
     }
@@ -399,11 +457,11 @@ class CameraController(private val app: Application) {
         val api = api ?: return
         if (applying) return
         applying = true
-        scope.launch {
+        launchInSession {
             try {
                 block(api)
             } catch (e: IOException) {
-                message = "$what: ${describe(e)}"
+                fail(what, e)
                 // What failed may still have been half done.
                 try {
                     config = io { api.config() }
@@ -411,7 +469,7 @@ class CameraController(private val app: Application) {
                 } catch (_: IOException) {
                 }
             } finally {
-                applying = false
+                if (this@CameraController.api === api) applying = false
             }
         }
     }
@@ -482,7 +540,7 @@ class CameraController(private val app: Application) {
                 }
             }
         }
-        files.sortedBy { it.path }
+        files.distinctBy { it.path }.sortedBy { it.path }
     }
 
     suspend fun delete(path: String) = io { (api ?: throw IOException("Not connected")).delete(path) }
@@ -495,15 +553,15 @@ class CameraController(private val app: Application) {
         val api = api ?: return
         if (entry.path in downloads) return
         downloads[entry.path] = 0f
+        // The camera's name and the path below its recordings folder tell recordings apart.
+        val device = (connection as? Connection.Connected)?.device?.hostname
+        val name = listOfNotNull(device, entry.path.removePrefix(recordRoot()).trim('/')).joinToString("_").replace('/', '_')
         scope.launch {
             try {
                 io {
                     val resolver = app.contentResolver
                     val values = ContentValues().apply {
-                        // The camera's name and the path below its recordings folder, which tell recordings apart.
-                        val device = (connection as? Connection.Connected)?.device?.hostname
-                        val name = listOfNotNull(device, entry.path.removePrefix(recordRoot()).trim('/'))
-                        put(MediaStore.Video.Media.DISPLAY_NAME, name.joinToString("_").replace('/', '_'))
+                        put(MediaStore.Video.Media.DISPLAY_NAME, name)
                         put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
                         put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/$DOWNLOAD_FOLDER")
                         put(MediaStore.Video.Media.IS_PENDING, 1)
@@ -524,16 +582,32 @@ class CameraController(private val app: Application) {
                 }
                 message = "Saved ${entry.name} to Movies/$DOWNLOAD_FOLDER"
             } catch (e: IOException) {
-                message = "Download failed: ${describe(e)}"
+                fail("Download", e)
             } finally {
                 downloads.remove(entry.path)
             }
         }
     }
 
-    private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) { block() }
+    /** Runs [block], which talks to the camera; whatever an unforeseen answer makes it throw is an [IOException]. */
+    private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) {
+        try {
+            block()
+        } catch (e: IOException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.warn("Unexpected answer", e)
+            throw AnswerException("Unexpected answer from the camera", e)
+        }
+    }
 
-    private fun describe(e: IOException) = when (e) {
+    /** Shows and logs that [what] failed. */
+    fun fail(what: String, e: IOException) {
+        message = "$what: ${describe(e)}"
+        AppLog.warn(message.orEmpty())
+    }
+
+    fun describe(e: IOException) = when (e) {
         is HttpException -> e.message ?: "Camera error ${e.code}"
         is java.net.SocketTimeoutException -> "The camera does not answer"
         is java.net.ConnectException, is java.net.NoRouteToHostException -> "Cannot reach the camera"
@@ -542,7 +616,6 @@ class CameraController(private val app: Application) {
     }
 
     companion object {
-        private const val TAG = "CameraController"
         private const val STATE_INTERVAL_MS = 5_000L
         private const val LEASE_MS = 2_000
         private const val RENEW_MS = 250L

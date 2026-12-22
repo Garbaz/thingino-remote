@@ -6,15 +6,16 @@
 [![Build](https://img.shields.io/github/actions/workflow/status/Garbaz/thingino-remote/build.yml?branch=main&label=build)](https://github.com/Garbaz/thingino-remote/actions/workflows/build.yml)
 [![License](https://img.shields.io/github/license/Garbaz/thingino-remote)](LICENSE)
 
-Android app to view and control a camera running [Thingino](https://thingino.com), the open-source firmware for IP
+Android app to view and control cameras running [Thingino](https://thingino.com), the open-source firmware for IP
 cameras, over the local network.
 
 **This is an unofficial project, not affiliated with Thingino.**
 
 - **Live preview** of the camera's video stream
-- **Pan and tilt**: drag on the picture or use arrows, and save positions as presets
+- **Pan and tilt**, for cameras with motors: drag on the picture or use arrows, and save positions as presets
 - **Recordings**: start and stop them, play them from the camera's storage, or download them to the phone
 - **Camera settings**: day/night mode, privacy screen, picture and recording
+- **Several cameras**: save them and switch between them
 
 ## Install
 
@@ -24,13 +25,14 @@ Requires Android 10 or newer. Download the APK from [Releases](https://github.co
 
 The camera needs to be set up already, with Thingino installed and connected to the network.
 
-In the app's settings, enter the camera's address and its API key, which is in the camera's web interface under
+In the app's settings, add the camera with its address and API key, which is in the camera's web interface under
 Settings → Web Interface → API Access.
 
 Dragging to pan and tilt needs a Thingino build with kernel 7 (the experimental camera profiles with `_k7` in their
 name). With older kernels, the app shows arrows instead.
 
-Developed with a WUUK Y0510.
+Developed with a WUUK Y0510. If something does not work with your camera, please report it with *Report an issue* at the
+bottom of the settings, which can include the app's log.
 
 ## Build
 

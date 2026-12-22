@@ -6,12 +6,16 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.URLDecoder
 import java.net.URLEncoder
 
-class HttpException(val code: Int, message: String) : IOException(message)
+/** The camera answered, but not with what was asked for; the connection itself is fine. */
+open class AnswerException(message: String, cause: Throwable? = null) : IOException(message, cause)
+
+class HttpException(val code: Int, message: String) : AnswerException(message)
 
 /** The camera answered with something other than JSON, as its web server does for a page it does not have. */
-class NotJsonException(path: String) : IOException("No data from ${path.substringBefore('?')}")
+class NotJsonException(path: String) : AnswerException("No data from ${path.substringBefore('?')}")
 
 /** A response whose body is still on the wire; close it to close the connection. */
 class HttpStream(val code: Int, val headers: Map<String, String>, val body: InputStream, private val socket: Socket) :
@@ -32,6 +36,9 @@ class Http(val host: String, private val token: String) {
 
     fun withToken(path: String) =
         path + (if ('?' in path) "&" else "?") + "token=" + URLEncoder.encode(token, "UTF-8")
+
+    private fun log(method: String, path: String, e: IOException) =
+        AppLog.warn("$method ${URLDecoder.decode(path, "UTF-8")}", e)
 
     /** Blocking; call from Dispatchers.IO. */
     fun open(
@@ -78,6 +85,7 @@ class Http(val host: String, private val token: String) {
             return HttpStream(code, responseHeaders, input, socket)
         } catch (e: Exception) {
             socket.close()
+            if (e is IOException) log(method, path, e)
             throw e
         }
     }
@@ -85,9 +93,14 @@ class Http(val host: String, private val token: String) {
     /** The whole body; throws [HttpException] for a status other than 2xx. */
     fun request(method: String, path: String, body: ByteArray? = null, contentType: String? = null): ByteArray =
         open(method, path, body, contentType).use { response ->
-            val bytes = readAll(response.body, response.contentLength)
+            val bytes = try {
+                readAll(response.body, response.contentLength)
+            } catch (e: IOException) {
+                log(method, path, e)
+                throw e
+            }
             if (response.code !in 200..299) {
-                throw HttpException(response.code, errorMessage(response.code, bytes))
+                throw HttpException(response.code, errorMessage(response.code, bytes)).also { log(method, path, it) }
             }
             bytes
         }

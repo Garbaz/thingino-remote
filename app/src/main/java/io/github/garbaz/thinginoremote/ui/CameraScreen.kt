@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -98,7 +99,7 @@ fun CameraScreen(vm: CameraController, onRecordings: () -> Unit, onSettings: () 
     val connected = vm.connection is Connection.Connected
 
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
-        val stream = vm.state?.streams?.firstOrNull { it.id == 1 }
+        val stream = vm.previewStream
         val aspect = if (stream != null && stream.height > 0) stream.width.toFloat() / stream.height else 16f / 9f
         val landscape = maxWidth > maxHeight
         // In landscape the picture leaves bars at the sides, which take the controls.
@@ -128,7 +129,8 @@ fun CameraScreen(vm: CameraController, onRecordings: () -> Unit, onSettings: () 
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     RecordButton(vm)
-                    Presets(vm)
+                    // Its place is kept, so the record button does not move once the motors are known.
+                    Box(Modifier.height(44.dp)) { if (vm.motors != null) Presets(vm) }
                     if (vm.panControlNow == PanControl.Arrows) StepChoice(vm)
                 }
             } else {
@@ -138,7 +140,9 @@ fun CameraScreen(vm: CameraController, onRecordings: () -> Unit, onSettings: () 
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(24.dp),
                 ) {
-                    Box(Modifier.width(PresetsWidth), contentAlignment = Alignment.Center) { Presets(vm) }
+                    Box(Modifier.width(PresetsWidth), contentAlignment = Alignment.Center) {
+                        if (vm.motors != null) Presets(vm)
+                    }
                     RecordButton(vm)
                     Box(Modifier.width(PresetsWidth), contentAlignment = Alignment.Center) {
                         if (vm.panControlNow == PanControl.Arrows) StepChoice(vm)
@@ -172,18 +176,52 @@ private fun TopBar(vm: CameraController, landscape: Boolean, bar: Dp, onRecordin
     }
 }
 
+/** The camera shown; with several saved, a menu to switch between them. */
 @Composable
 private fun CameraLabel(vm: CameraController, modifier: Modifier) {
-    val device = (vm.connection as? Connection.Connected)?.device ?: return
-    Column(modifier.clip(RoundedCornerShape(8.dp)).background(Scrim).padding(horizontal = 10.dp, vertical = 4.dp)) {
-        Text(
-            device.name,
-            style = MaterialTheme.typography.labelLarge,
-            color = Color.White,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(vm.settings.host, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.7f))
+    val camera = vm.camera ?: return
+    val several = vm.cameras.all.size > 1
+    var open by remember { mutableStateOf(false) }
+    Box(modifier) {
+        Row(
+            Modifier.clip(RoundedCornerShape(8.dp)).background(Scrim)
+                .clickable(enabled = several, onClickLabel = "Switch camera") { open = true }
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f, fill = false)) {
+                Text(
+                    camera.label,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    camera.host,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.7f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (several) Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = Color.White)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            vm.cameras.all.forEach {
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(it.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            // Cameras of the same model may have the same name.
+                            OneLine(it.host, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    },
+                    trailingIcon = { if (it.id == camera.id) Icon(Icons.Default.Check, contentDescription = "Selected") },
+                    onClick = { open = false; if (it.id != camera.id) vm.switchTo(it.id) },
+                )
+            }
+        }
     }
 }
 
@@ -370,7 +408,7 @@ private val PresetsWidth = 96.dp
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Presets(vm: CameraController) {
-    val enabled = vm.connection is Connection.Connected && vm.motors != null
+    val enabled = vm.connection is Connection.Connected
     var open by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<Preset?>(null) }
@@ -415,7 +453,7 @@ private fun Presets(vm: CameraController) {
 /** How far the arrows move the camera: a setting, so its value shows. */
 @Composable
 private fun StepChoice(vm: CameraController) {
-    val enabled = vm.connection is Connection.Connected && vm.motors != null
+    val enabled = vm.connection is Connection.Connected
     var open by remember { mutableStateOf(false) }
     Box {
         Pill(OpenWith, "Step size", enabled, value = vm.step.name, onClick = { open = true })

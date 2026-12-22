@@ -1,0 +1,164 @@
+package io.github.garbaz.thinginoremote
+
+import android.os.Looper
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.URLDecoder
+import kotlin.concurrent.thread
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+
+/** The controller against cameras that lack parts or answer nonsense: it must report that and carry on. */
+@RunWith(RobolectricTestRunner::class)
+class CameraControllerTest {
+    /** What Thingino's web server answers for a page it does not have. */
+    private val missing = "<!doctype html><html><head><title>Redirecting...</title></head></html>"
+
+    private val answers = mapOf(
+        "/device" to """{"name":"cam","hostname":"cam","model":"m","software":{"firmware_version":"1"}}""",
+        "/state" to """{"streams":[{"id":0,"enabled":true,"width":1920,"height":1080,"rtsp_url":"rtsp://u:p@h/ch0"}]}""",
+        "/config" to """{"image":{"brightness":128},"storage":{"channel":0}}""",
+        "json-motor-params" to """{"steps_pan":100,"steps_tilt":50}""",
+        "d=j" to """{"code":200,"message":{"x":1,"y":2,"busy":false,"continuous":false}}""",
+        "d=pg" to """{"code":200,"message":{"presets":[{"id":1,"description":"door","x":1,"y":2}]}}""",
+    )
+
+    private val servers = mutableListOf<ServerSocket>()
+
+    /** A camera answering with [answer] of the request's path; returns its address. */
+    private fun camera(answer: (String) -> String): String {
+        val server = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
+        servers += server
+        thread(isDaemon = true) {
+            while (!server.isClosed) {
+                val socket = runCatching { server.accept() }.getOrNull() ?: break
+                socket.use {
+                    val request = URLDecoder.decode(Http.readLine(it.getInputStream()).orEmpty(), "UTF-8")
+                    val ignored = runCatching { it.getOutputStream().write("HTTP/1.0 200 OK\r\n\r\n${answer(request)}".toByteArray()) }
+                }
+            }
+        }
+        return "127.0.0.1:${server.localPort}"
+    }
+
+    private fun normal(request: String) = answers.entries.firstOrNull { it.key in request }?.value ?: missing
+
+    private val controller = CameraController(RuntimeEnvironment.getApplication())
+
+    @After
+    fun close() = servers.forEach { it.close() }
+
+    private fun until(what: String, condition: () -> Boolean) {
+        val end = System.currentTimeMillis() + 10_000
+        while (!condition()) {
+            assertTrue("Timed out: $what", System.currentTimeMillis() < end)
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(5)
+        }
+    }
+
+    private fun connected() = controller.connection is Connection.Connected
+
+    @Test
+    fun camerasWithMotorsHavePositions() {
+        controller.saveCamera(null, camera(::normal), "key")
+        until("position") { controller.position != null }
+        assertEquals("door", controller.presets.single().name)
+    }
+
+    @Test
+    fun camerasWithoutMotorsWork() {
+        controller.saveCamera(null, camera { if ("motor" in it) missing else normal(it) }, "key")
+        until("preview") { controller.previewUri != null }
+        controller.setUiVisible(true)
+        repeat(20) { shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(1)); Thread.sleep(20) }
+        assertTrue(connected())
+        assertNull(controller.motors)
+        assertNull(controller.message)
+        // The substream is missing as well: the main stream takes its place.
+        assertEquals(0, controller.previewStream?.id)
+    }
+
+    @Test
+    fun oddAnswersAreReported() {
+        val odd = listOf("", "{}", "[]", "\"x\"", "null", "nonsense", """{"message":"x"}""", """{"message":{"busy":"x"}}""",
+            """{"streams":{},"image":[],"storage":"x","message":[]}""", missing)
+        for (answer in odd) for (part in answers.keys - "/device") {
+            controller.message = null
+            controller.saveCamera(null, camera { if (part in it) answer else normal(it) }, "key")
+            until("$part answering $answer") { connected() && controller.state != null || controller.message != null }
+            controller.setUiVisible(true)
+            controller.goToPreset(Preset(1, "p", 0, 0))
+            controller.toggleRecording()
+            controller.setPrivacy(true)
+            until("commands") { !controller.busy && !controller.recordPending && !controller.applying }
+            controller.setUiVisible(false)
+            // The last resort, for what the code did not foresee.
+            assertFalse("$part answering $answer:\n${AppLog.lines}", AppLog.lines.any { "Unexpected error" in it })
+            assertTrue("$part answering $answer: ${controller.connection}", connected())
+        }
+    }
+
+    @Test
+    fun switchingCamerasForgetsTheFirst() {
+        val first = camera(::normal)
+        val second = camera { if ("motor" in it) missing else normal(it).replace("\"cam\"", "\"other\"") }
+        controller.saveCamera(null, first, "key")
+        until("first") { controller.motors != null }
+        controller.saveCamera(null, second, "key2")
+        until("second") { controller.previewUri != null }
+        assertEquals(second, controller.camera?.host)
+        assertEquals("other", controller.camera?.name)
+        assertNull(controller.motors)
+        assertTrue(controller.presets.isEmpty())
+
+        val reloaded = Settings(RuntimeEnvironment.getApplication()).cameras
+        assertEquals(listOf("cam", "other"), reloaded.all.map { it.name })
+        assertEquals(second, reloaded.selected?.host)
+
+        controller.deleteCamera(controller.camera!!.id)
+        until("first again") { controller.motors != null }
+        assertEquals(first, controller.camera?.host)
+        controller.deleteCamera(controller.camera!!.id)
+        assertEquals(Connection.NotConfigured, controller.connection)
+    }
+
+    @Test
+    fun theSingleCameraOfOlderVersionsIsKept() {
+        val app = RuntimeEnvironment.getApplication()
+        app.getSharedPreferences("settings", 0).edit().clear().putString("host", "h").putString("apiKey", "k").commit()
+        assertEquals(SavedCamera(1, "h", "k"), Settings(app).cameras.selected)
+    }
+
+    @Test
+    fun theLogKeepsSecretsOut() {
+        AppLog.secrets = setOf("s3cret", "my-camera")
+        AppLog.warn("GET http://my-camera/x?token=abc&y=1 s3cret rtsp://me:pw@10.0.0.1/ch0", RuntimeException("at 10.0.0.2"))
+        val text = AppLog.lines.joinToString("\n")
+        for (secret in listOf("s3cret", "my-camera", "abc", "pw", "10.0.0")) assertFalse(text, secret in text)
+        val lines = AppLog.lines.size
+        repeat(5) { AppLog.warn("same") }
+        assertEquals(lines + 1, AppLog.lines.size)
+        assertTrue(AppLog.lines.last().endsWith("(5x) same"))
+    }
+
+    @Test
+    fun theIssueLinkStaysShort() {
+        val log = List(1000) { "line $it with ümläuts & \"quotes\"" }
+        val url = issueUrl("It broke", "1.0", null, log)
+        assertTrue("${url.length}", url.length in 5_000..6_000)
+        val body = URLDecoder.decode(url.substringAfter("body="), "UTF-8")
+        assertTrue(body.startsWith("It broke"))
+        assertTrue("line 999 " in body && "line 0 " !in body)
+        assertNotNull(android.net.Uri.parse(url).getQueryParameter("body"))
+    }
+}

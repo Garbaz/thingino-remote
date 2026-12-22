@@ -1,0 +1,2 @@
+# The names in the log and in crash reports stay readable; the source is public anyway.
+-dontobfuscate

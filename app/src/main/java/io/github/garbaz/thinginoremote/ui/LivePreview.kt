@@ -32,6 +32,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.rtsp.RtspMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import io.github.garbaz.thinginoremote.AppLog
 import kotlinx.coroutines.delay
 
 /** The camera's substream over RTSP, muted and with as little buffering as plays smoothly. */
@@ -51,9 +52,17 @@ fun LivePreview(uri: Uri?, modifier: Modifier = Modifier) {
                 trackSelectionParameters = trackSelectionParameters.buildUpon()
                     .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true).build()
                 // TCP: no lost packets and no firewall trouble on the way back from the camera.
-                setMediaSource(RtspMediaSource.Factory().setForceUseRtpTcp(true).createMediaSource(MediaItem.fromUri(uri)))
-                playWhenReady = true
-                prepare()
+                // An address the camera reports may be one Media3 does not take.
+                try {
+                    setMediaSource(
+                        RtspMediaSource.Factory().setForceUseRtpTcp(true).createMediaSource(MediaItem.fromUri(uri)),
+                    )
+                    playWhenReady = true
+                    prepare()
+                } catch (e: RuntimeException) {
+                    AppLog.warn("Preview", e)
+                    error = "bad address"
+                }
             }
     }
     DisposableEffect(player) {
@@ -65,6 +74,7 @@ fun LivePreview(uri: Uri?, modifier: Modifier = Modifier) {
 
             override fun onPlayerError(e: PlaybackException) {
                 error = e.errorCodeName
+                AppLog.warn("Preview", e, trace = false)
             }
         }
         player?.addListener(listener)

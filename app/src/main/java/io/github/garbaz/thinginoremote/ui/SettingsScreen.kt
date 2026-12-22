@@ -1,7 +1,10 @@
 package io.github.garbaz.thinginoremote.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,19 +16,29 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -38,6 +51,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RichTooltip
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -67,10 +81,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -79,31 +95,45 @@ import androidx.compose.ui.unit.dp
 import com.mikepenz.aboutlibraries.ui.compose.android.produceLibraries
 import com.mikepenz.aboutlibraries.ui.compose.m3.LibrariesContainer
 import com.mikepenz.aboutlibraries.ui.compose.variant.LibraryDetailMode
+import io.github.garbaz.thinginoremote.AppLog
 import io.github.garbaz.thinginoremote.CameraController
 import io.github.garbaz.thinginoremote.Connection
 import io.github.garbaz.thinginoremote.LocalNetwork
 import io.github.garbaz.thinginoremote.MotorParams
 import io.github.garbaz.thinginoremote.PanControl
 import io.github.garbaz.thinginoremote.R
+import io.github.garbaz.thinginoremote.REPOSITORY
+import io.github.garbaz.thinginoremote.SavedCamera
+import io.github.garbaz.thinginoremote.issueUrl
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
-private const val REPOSITORY = "https://github.com/Garbaz/thingino-remote"
+/** The pages the settings lead to. */
+private sealed interface SubPage {
+    data object Licenses : SubPage
+    data object Log : SubPage
+
+    /** Of [camera], or of a new one if null. */
+    data class Camera(val camera: SavedCamera?) : SubPage
+}
 
 /** Full-screen settings page: the camera's settings as a list, one [Setting] each. */
 @Composable
 fun SettingsScreen(vm: CameraController, onBack: () -> Unit) {
-    // Outside the branch below, so the position is kept while the licences are open.
+    // Outside the branch below, so the position is kept while another page is open.
     val scroll = rememberScrollState()
-    var showLicenses by remember { mutableStateOf(false) }
-    if (showLicenses) {
-        LicensesScreen(onBack = { showLicenses = false })
-        return
+    // Without a camera, there is only one to add.
+    var sub by remember { mutableStateOf<SubPage?>(if (vm.camera == null) SubPage.Camera(null) else null) }
+    when (val page = sub) {
+        null -> Unit
+        SubPage.Licenses -> return LicensesScreen(onBack = { sub = null })
+        SubPage.Log -> return LogScreen(onBack = { sub = null })
+        is SubPage.Camera -> return CameraPage(vm, page.camera, onBack = { sub = null })
     }
     Page("Settings", onBack, loading = vm.applying, snackbar = rememberMessages(vm)) { padding ->
         Column(Modifier.padding(padding).verticalScroll(scroll).padding(bottom = 32.dp)) {
-            ConnectionSection(vm)
+            CamerasSection(vm, onEdit = { sub = SubPage.Camera(it) }, onAdd = { sub = SubPage.Camera(null) })
             if (vm.connection is Connection.Connected) {
                 // While a change is applied, the controls wait for the camera's answer.
                 CompositionLocalProvider(LocalEnabled provides !vm.applying) {
@@ -117,110 +147,167 @@ fun SettingsScreen(vm: CameraController, onBack: () -> Unit) {
                 }
                 vm.motors?.let { PanTiltSection(vm, it) }
             }
-            About(onLicenses = { showLicenses = true })
+            About(vm, onLicenses = { sub = SubPage.Licenses }, onLog = { sub = SubPage.Log })
         }
     }
 }
 
+/** The saved cameras, one of them in use, and how the connection to that one is. */
 @Composable
-private fun ConnectionSection(vm: CameraController) {
-    var host by remember { mutableStateOf(vm.settings.host) }
-    val keyField = rememberTextFieldState(vm.settings.apiKey)
-    val key = keyField.text.toString().trim()
-    var showKey by remember { mutableStateOf(false) }
+private fun CamerasSection(vm: CameraController, onEdit: (SavedCamera) -> Unit, onAdd: () -> Unit) {
+    Section("Cameras")
+    val current = vm.camera
+    Column(Modifier.selectableGroup()) {
+        vm.cameras.all.forEach { camera ->
+            val selected = camera.id == current?.id
+            ListItem(
+                Modifier.selectable(selected, role = Role.RadioButton) { if (!selected) vm.switchTo(camera.id) },
+                leadingContent = { RadioButton(selected, onClick = null) },
+                supportingContent = { OneLine(camera.host) },
+                trailingContent = {
+                    IconButton(onClick = { onEdit(camera) }) { Icon(Icons.Default.Edit, contentDescription = "Edit") }
+                },
+            ) { Text(camera.label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        }
+    }
+    ListItem(
+        Modifier.clickable(onClick = onAdd),
+        leadingContent = { Icon(Icons.Default.Add, contentDescription = null) },
+    ) { Text("Add camera") }
+    if (current != null) ConnectionRow(vm, current)
+}
+
+@Composable
+private fun ConnectionRow(vm: CameraController, camera: SavedCamera) {
     var disconnecting by remember { mutableStateOf(false) }
-    val focus = LocalFocusManager.current
-    val context = LocalContext.current
-    // Asked for when first connecting, not before: only then does the app need the local network.
-    val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
-        vm.onLocalNetworkAccess(allowed)
-        vm.configure(host, key)
-    }
-    fun connect() {
-        focus.clearFocus()
-        if (LocalNetwork.allowed(context)) vm.configure(host, key) else request.launch(LocalNetwork.PERMISSION)
-    }
-    Section("Connection")
-    Column(Modifier.padding(horizontal = PageMargin), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        OutlinedTextField(
-            host, { host = it.trim() },
-            label = { Text("Address") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        OutlinedSecureTextField(
-            keyField,
-            label = { Text("API key") },
-            textObfuscationMode = if (showKey) TextObfuscationMode.Visible else TextObfuscationMode.RevealLastTyped,
-            trailingIcon = { TextButton(onClick = { showKey = !showKey }) { Text(if (showKey) "Hide" else "Show") } },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
-            onKeyboardAction = { connect() },
-            modifier = Modifier.fillMaxWidth(),
-        )
-        // The path links to the web interface's page with the key, at the address entered above.
-        val path = "Settings → Web Interface → API Access"
-        Text(
-            buildAnnotatedString {
-                append("In the web interface: ")
-                if (host.isEmpty()) {
-                    append(path)
-                } else {
-                    val link = TextLinkStyles(SpanStyle(color = MaterialTheme.colorScheme.primary))
-                    withLink(LinkAnnotation.Url("http://$host/config-webui.html#api_key_display", link)) { append(path) }
-                }
-            },
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.bodySmall,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-    // With what the fields hold: connected, the button shows it and offers to disconnect.
     val connection = vm.connection
-    val current = host == vm.settings.host && key == vm.settings.apiKey && connection != Connection.NotConfigured
+    val failed = connection is Connection.Failed || connection == Connection.NoLocalNetwork
     Row(
         Modifier.padding(horizontal = PageMargin, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        when {
-            current && connection is Connection.Connected -> FilledTonalButton(onClick = { disconnecting = true }) {
+        when (connection) {
+            is Connection.Connected -> FilledTonalButton(onClick = { disconnecting = true }) {
                 Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
                 Text("Connected", Modifier.padding(start = ButtonDefaults.IconSpacing), maxLines = 1)
             }
-            current && connection == Connection.Connecting -> FilledTonalButton(onClick = {}, enabled = false) {
-                Text("Connecting", maxLines = 1)
-            }
-            else -> Button(onClick = ::connect, enabled = host.isNotEmpty() && key.isNotEmpty()) {
-                Text("Connect", maxLines = 1)
+            Connection.Connecting -> FilledTonalButton(onClick = {}, enabled = false) { Text("Connecting", maxLines = 1) }
+            else -> {
+                val connect = rememberLocalNetworkAccess(vm) { vm.reconnect() }
+                Button(onClick = connect) { Text("Connect", maxLines = 1) }
             }
         }
-        if (current) {
-            val failed = connection is Connection.Failed || connection == Connection.NoLocalNetwork
-            OneLine(
-                when (connection) {
-                    is Connection.Connected -> connection.device.model
-                    is Connection.Failed -> connection.message
-                    Connection.NoLocalNetwork -> "No access to the local network"
-                    else -> ""
-                },
-                Modifier.weight(1f),
-                color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+        OneLine(
+            when (connection) {
+                is Connection.Connected -> connection.device.model
+                is Connection.Failed -> connection.message
+                Connection.NoLocalNetwork -> "No access to the local network"
+                else -> ""
+            },
+            Modifier.weight(1f),
+            color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
     // Connect asks again, until Android stops asking.
-    if (current && connection == Connection.NoLocalNetwork) {
+    if (connection == Connection.NoLocalNetwork) {
         Box(Modifier.padding(horizontal = PageMargin)) { AppSettingsButton() }
     }
     if (disconnecting) {
-        val name = (connection as? Connection.Connected)?.device?.name ?: "the camera"
         AlertDialog(
             onDismissRequest = { disconnecting = false },
-            title = { Text("Disconnect from $name?") },
+            title = { Text("Disconnect from ${camera.label}?") },
             confirmButton = { TextButton(onClick = { disconnecting = false; vm.disconnect() }) { Text("Disconnect") } },
             dismissButton = { TextButton(onClick = { disconnecting = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+/** [then], after asking for the local network if the app may not use it yet: only connecting needs it. */
+@Composable
+private fun rememberLocalNetworkAccess(vm: CameraController, then: () -> Unit): () -> Unit {
+    val context = LocalContext.current
+    val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        vm.onLocalNetworkAccess(allowed)
+        then()
+    }
+    return { if (LocalNetwork.allowed(context)) then() else request.launch(LocalNetwork.PERMISSION) }
+}
+
+/** The address and API key of [camera], or of a new one if null. */
+@Composable
+private fun CameraPage(vm: CameraController, camera: SavedCamera?, onBack: () -> Unit) {
+    var address by remember { mutableStateOf(camera?.host.orEmpty()) }
+    // An address copied from the browser comes with more than the host.
+    val host = address.trim().removePrefix("http://").substringBefore('/')
+    val keyField = rememberTextFieldState(camera?.apiKey.orEmpty())
+    val key = keyField.text.toString().trim()
+    var showKey by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
+    val complete = host.isNotEmpty() && key.isNotEmpty()
+    val save = rememberLocalNetworkAccess(vm) {
+        vm.saveCamera(camera?.id, host, key)
+        onBack()
+    }
+    Page(
+        if (camera == null) "Add camera" else "Edit camera",
+        onBack,
+        actions = {
+            if (camera != null) {
+                IconButton(onClick = { deleting = true }) { Icon(Icons.Outlined.Delete, contentDescription = "Delete") }
+            }
+        },
+    ) { padding ->
+        Column(
+            Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(PageMargin),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            OutlinedTextField(
+                address, { address = it },
+                label = { Text("Address") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedSecureTextField(
+                keyField,
+                label = { Text("API key") },
+                textObfuscationMode = if (showKey) TextObfuscationMode.Visible else TextObfuscationMode.RevealLastTyped,
+                trailingIcon = { TextButton(onClick = { showKey = !showKey }) { Text(if (showKey) "Hide" else "Show") } },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                onKeyboardAction = { if (complete) save() },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            // The path links to the web interface's page with the key, at the address entered above.
+            val path = "Settings → Web Interface → API Access"
+            Text(
+                buildAnnotatedString {
+                    append("In the web interface: ")
+                    if (host.isEmpty()) {
+                        append(path)
+                    } else {
+                        val link = TextLinkStyles(SpanStyle(color = MaterialTheme.colorScheme.primary))
+                        withLink(LinkAnnotation.Url("http://$host/config-webui.html#api_key_display", link)) { append(path) }
+                    }
+                },
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Button(onClick = save, enabled = complete, modifier = Modifier.padding(top = 8.dp)) {
+                Text(if (camera == null) "Connect" else "Save", maxLines = 1)
+            }
+        }
+    }
+    if (deleting && camera != null) {
+        AlertDialog(
+            onDismissRequest = { deleting = false },
+            title = { Text("Delete ${camera.label}?") },
+            confirmButton = {
+                TextButton(onClick = { vm.deleteCamera(camera.id); onBack() }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { deleting = false }) { Text("Cancel") } },
         )
     }
 }
@@ -305,8 +392,9 @@ private fun StreamChoice(vm: CameraController, selected: Int?, onSelect: (Int) -
 @Composable
 private fun ImageSection(vm: CameraController, config: JSONObject) {
     Section("Image")
+    // Cameras differ: what one does not report, it does not have.
     val force = config.optJSONObject("daynight")?.let { if (it.isNull("force_mode")) null else it.optString("force_mode") }
-    Setting("Day/night", "Auto switches to infrared night vision when it gets dark.", below = {
+    if (config.has("daynight")) Setting("Day/night", "Auto switches to infrared night vision when it gets dark.", below = {
         Choice(
             options = listOf("auto", "day", "night"),
             selected = force ?: "auto",
@@ -314,7 +402,7 @@ private fun ImageSection(vm: CameraController, config: JSONObject) {
         ) { vm.setDayNight(it) }
     })
     val privacy = config.optJSONObject("privacy")?.optBoolean("enabled") ?: false
-    Toggle("Privacy screen", "Blanks the picture and the recordings until switched off.", privacy) {
+    if (config.has("privacy")) Toggle("Privacy screen", "Blanks the picture and the recordings until switched off.", privacy) {
         vm.setPrivacy(it)
     }
     val image = config.optJSONObject("image") ?: return
@@ -325,11 +413,11 @@ private fun ImageSection(vm: CameraController, config: JSONObject) {
         "saturation" to "Saturation",
         "sharpness" to "Sharpness",
     )) {
-        Level(label, image.optInt(key, 128)) { patch(key, it) }
+        if (image.has(key)) Level(label, image.optInt(key, 128)) { patch(key, it) }
     }
-    Toggle("Flip horizontally", null, image.optBoolean("hflip")) { patch("hflip", it) }
-    Toggle("Flip vertically", null, image.optBoolean("vflip")) { patch("vflip", it) }
-    Setting(
+    if (image.has("hflip")) Toggle("Flip horizontally", null, image.optBoolean("hflip")) { patch("hflip", it) }
+    if (image.has("vflip")) Toggle("Flip vertically", null, image.optBoolean("vflip")) { patch("vflip", it) }
+    if (image.has("anti_flicker")) Setting(
         "Anti-flicker",
         "Set it to the frequency of your mains power, so lamps on it don't flicker in the picture.",
         below = {
@@ -398,9 +486,9 @@ private fun Toggle(label: String, info: String?, checked: Boolean, onChange: (Bo
 @Composable
 private fun Level(label: String, value: Int, onChange: (Int) -> Unit) {
     val enabled = LocalEnabled.current
-    val slider = remember { SliderState(value.toFloat(), trackRange = 0f..255f) }
+    val slider = remember { SliderState(value.toFloat().coerceIn(0f, 255f), trackRange = 0f..255f) }
     // Once the camera has answered, the slider shows its value.
-    LaunchedEffect(enabled, value) { if (enabled) slider.value = value.toFloat() }
+    LaunchedEffect(enabled, value) { if (enabled) slider.value = value.toFloat().coerceIn(0f, 255f) }
     Setting(
         label,
         below = {
@@ -521,11 +609,79 @@ private fun LicensesScreen(onBack: () -> Unit) {
     }
 }
 
+/** The app's log, to read and to copy. */
 @Composable
-private fun About(onLicenses: () -> Unit) {
+private fun LogScreen(onBack: () -> Unit) {
+    val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
+    val lines = AppLog.lines
+    Page(
+        "Log",
+        onBack,
+        actions = {
+            TextButton(
+                onClick = { clipboard.setPrimaryClip(ClipData.newPlainText("Log", lines.joinToString("\n"))) },
+                enabled = lines.isNotEmpty(),
+            ) { Text("Copy") }
+        },
+    ) { padding ->
+        // The newest entries are at the end, which shows first.
+        LazyColumn(Modifier.padding(padding).fillMaxSize(), state = rememberLazyListState(lines.size)) {
+            items(lines) {
+                Text(
+                    it,
+                    Modifier.padding(horizontal = PageMargin, vertical = 2.dp),
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReportDialog(onDismiss: () -> Unit, onReport: (comment: String, log: Boolean) -> Unit) {
+    var comment by remember { mutableStateOf("") }
+    var log by remember { mutableStateOf(true) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Report an issue") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    comment, { comment = it.take(1000) },
+                    label = { Text("Comment") },
+                    minLines = 4,
+                    maxLines = 8,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    Modifier.fillMaxWidth().toggleable(log, role = Role.Checkbox) { log = it }.padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Checkbox(log, onCheckedChange = null)
+                    Text("Include log", style = MaterialTheme.typography.bodyLarge)
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onReport(comment, log) }) { Text("Open GitHub") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun About(vm: CameraController, onLicenses: () -> Unit, onLog: () -> Unit) {
     val context = LocalContext.current
     val uri = LocalUriHandler.current
-    val version = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
+    val version = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty() }
+    var reporting by remember { mutableStateOf(false) }
+    fun open(url: String) = try {
+        uri.openUri(url)
+    } catch (e: IllegalArgumentException) {
+        // No browser.
+        AppLog.warn("Open link", e)
+        vm.message = "No app to open the link"
+    }
     HorizontalDivider(Modifier.padding(top = 24.dp, bottom = 8.dp))
     Column(Modifier.padding(horizontal = PageMargin)) {
         OneLine(
@@ -533,9 +689,21 @@ private fun About(onLicenses: () -> Unit) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-            Link("Source code") { uri.openUri(REPOSITORY) }
+            Link("Report an issue") { reporting = true }
+            Link("Log", onLog)
+            Link("Source code") { open(REPOSITORY) }
             Link("Open source licenses", onLicenses)
+        }
     }
+    if (reporting) {
+        ReportDialog(
+            onDismiss = { reporting = false },
+            onReport = { comment, log ->
+                reporting = false
+                val device = (vm.connection as? Connection.Connected)?.device
+                open(issueUrl(comment, version, device, if (log) AppLog.lines else emptyList()))
+            },
+        )
     }
 }
 

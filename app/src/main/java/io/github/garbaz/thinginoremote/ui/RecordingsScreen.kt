@@ -28,6 +28,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -51,11 +53,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.PlayerView
+import io.github.garbaz.thinginoremote.AppLog
 import io.github.garbaz.thinginoremote.CameraController
 import io.github.garbaz.thinginoremote.CameraDataSource
 import io.github.garbaz.thinginoremote.Entry
@@ -85,14 +90,14 @@ fun RecordingsScreen(vm: CameraController, onBack: () -> Unit) {
             entries = vm.recordings()
         } catch (e: HttpException) {
             // Before the first recording, the camera has not made its folder yet.
-            if (e.code == 404) entries = emptyList() else error = e.message
+            if (e.code == 404) entries = emptyList() else error = vm.describe(e)
         } catch (e: IOException) {
-            error = e.message
+            error = vm.describe(e)
         }
     }
 
     playing?.let {
-        RecordingPlayer(vm, it, onClose = { playing = null })
+        RecordingPlayer(vm, it, snackbar, onClose = { playing = null })
         return
     }
 
@@ -156,7 +161,7 @@ fun RecordingsScreen(vm: CameraController, onBack: () -> Unit) {
                             vm.delete(entry.path)
                             reload++
                         } catch (e: IOException) {
-                            vm.message = "Delete failed: ${e.message}"
+                            vm.fail("Delete", e)
                         }
                     }
                 }) { Text("Delete") }
@@ -194,7 +199,7 @@ private fun FileRow(entry: Entry, downloaded: Float?, onOpen: () -> Unit, onDown
 /** Plays a recording from the camera full screen, with seeking. */
 @OptIn(UnstableApi::class)
 @Composable
-fun RecordingPlayer(vm: CameraController, entry: Entry, onClose: () -> Unit) {
+fun RecordingPlayer(vm: CameraController, entry: Entry, snackbar: SnackbarHostState, onClose: () -> Unit) {
     val context = LocalContext.current
     val api = vm.api ?: return
     BackHandler(onBack = onClose)
@@ -202,6 +207,12 @@ fun RecordingPlayer(vm: CameraController, entry: Entry, onClose: () -> Unit) {
         ExoPlayer.Builder(context, DefaultRenderersFactory(context).setEnableDecoderFallback(true)).build().apply {
             val uri = Uri.parse("http://${api.http.host}${api.filePath(entry.path)}")
             setMediaSource(ProgressiveMediaSource.Factory(CameraDataSource.Factory(api.http), RecordingExtractor.factory).createMediaSource(MediaItem.fromUri(uri)))
+            addListener(object : Player.Listener {
+                override fun onPlayerError(error: PlaybackException) {
+                    AppLog.warn("Playback", error, trace = false)
+                    vm.message = "Playback: ${(error.cause as? IOException)?.let(vm::describe) ?: error.errorCodeName}"
+                }
+            })
             playWhenReady = true
             prepare()
         }
@@ -214,5 +225,6 @@ fun RecordingPlayer(vm: CameraController, entry: Entry, onClose: () -> Unit) {
             Modifier.windowInsetsPadding(WindowInsets.safeDrawing).padding(12.dp),
             onClick = onClose,
         )
+        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing))
     }
 }
