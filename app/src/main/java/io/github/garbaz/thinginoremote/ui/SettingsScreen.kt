@@ -348,7 +348,9 @@ private fun PanTiltSection(vm: CameraController, motors: MotorParams) {
     Setting(
         "Preview controls",
         "Arrows move the camera in steps. Drag turns it for as long as a finger drags on the picture, " +
-            "faster the longer the arrow; this needs a camera that can turn continuously.",
+            "faster the longer the arrow. Drag needs the continuous moves of Thingino's motor daemon v2, " +
+            "which only firmware with kernel 7 has (the experimental camera profiles with _k7 in their name); " +
+            "with kernel 3.10 or 4.4, Thingino has the older daemon.",
         below = {
             CompositionLocalProvider(LocalEnabled provides motors.continuous) {
                 Choice(PanControl.entries, vm.panControlNow ?: PanControl.Arrows, { it.name }) { vm.changePanControl(it) }
