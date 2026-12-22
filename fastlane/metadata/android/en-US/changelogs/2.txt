@@ -1,0 +1,7 @@
+First pre-release.
+
+- Live preview
+- Pan and tilt with arrows or by dragging, and presets
+- Start and stop recording
+- Play, seek and download recordings
+- Camera settings
