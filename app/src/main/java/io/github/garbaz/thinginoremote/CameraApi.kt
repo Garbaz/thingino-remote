@@ -88,11 +88,7 @@ class CameraApi(val http: Http) {
     fun config(): JSONObject = json("GET", agent("/config"))
 
     /** Partial update: only the given keys change. */
-    fun patchConfig(patch: JSONObject) {
-        json("PATCH", agent("/config"), patch)
-    }
-
-    /** Changes one setting the agent has its own endpoint for, such as "storage/channel". */
+    /** Changes one setting through its own endpoint, such as "image/anti-flicker" or "storage/channel". */
     fun setSetting(path: String, key: String, value: Any) {
         json("PATCH", agent("/settings/$path"), JSONObject().put(key, value))
     }
@@ -135,6 +131,10 @@ class CameraApi(val http: Http) {
         val bytes = http.request("POST", "/x/tool-record.cgi", form.toByteArray(), "application/x-www-form-urlencoded")
         val response = JSONObject(bytes.toString(Charsets.UTF_8))
         response.optJSONObject("error")?.let { throw HttpException(400, it.optString("message", "Saving failed")) }
+    }
+
+    fun setPrivacy(enabled: Boolean) {
+        json("POST", agent("/actions/privacy"), JSONObject().put("enabled", enabled))
     }
 
     /** "auto", "day" or "night"; the camera keeps it across restarts. */

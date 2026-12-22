@@ -421,15 +421,18 @@ class CameraController(private val app: Application) {
         state = io { it.state() }
     }
 
-    /** Changes some of the camera's settings and reloads them. */
-    /** Changes one of the agent's recording settings (storage/<[name]>), then reads the settings back. */
-    fun setStorage(name: String, key: String, value: Any) = apply("Recording settings") {
-        io { it.setSetting("storage/$name", key, value) }
+    /**
+     * Changes one setting through its own endpoint ([path] such as "image/anti-flicker", the value under
+     * [key]), as the web interface does, then reads the settings back. (The agent's PATCH of the whole
+     * config answers "applied" but leaves some of them unchanged.)
+     */
+    fun setSetting(what: String, path: String, key: String, value: Any) = apply(what) {
+        io { it.setSetting(path, key, value) }
         config = io { it.config() }
     }
 
-    fun patchConfig(patch: JSONObject) = apply("Settings") {
-        io { it.patchConfig(patch) }
+    fun setPrivacy(enabled: Boolean) = apply("Privacy screen") {
+        io { it.setPrivacy(enabled) }
         config = io { it.config() }
         state = io { it.state() }
     }

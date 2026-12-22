@@ -277,7 +277,7 @@ private fun RecordingSection(vm: CameraController, video: JSONObject) {
 private fun StorageSection(vm: CameraController, storage: JSONObject) {
     Section("Recording")
     StreamChoice(vm, storage.takeUnless { it.isNull("channel") }?.optInt("channel")) {
-        vm.setStorage("channel", "channel", it)
+        vm.setSetting("Stream to record", "storage/channel", "channel", it)
     }
 }
 
@@ -315,10 +315,10 @@ private fun ImageSection(vm: CameraController, config: JSONObject) {
     })
     val privacy = config.optJSONObject("privacy")?.optBoolean("enabled") ?: false
     Toggle("Privacy screen", "Blanks the picture and the recordings until switched off.", privacy) {
-        vm.patchConfig(JSONObject().put("privacy", JSONObject().put("enabled", it)))
+        vm.setPrivacy(it)
     }
     val image = config.optJSONObject("image") ?: return
-    fun patch(key: String, value: Any) = vm.patchConfig(JSONObject().put("image", JSONObject().put(key, value)))
+    fun patch(key: String, value: Any) = vm.setSetting("Image", "image/" + key.replace('_', '-'), key, value)
     for ((key, label) in listOf(
         "brightness" to "Brightness",
         "contrast" to "Contrast",
@@ -476,6 +476,8 @@ private fun <T> Choice(options: List<T>, selected: T, label: (T) -> String, onSe
                 onClick = { if (option != selected) onSelect(option) },
                 enabled = LocalEnabled.current,
                 shape = SegmentedButtonDefaults.itemShape(i, options.size),
+                // The fill shows the selected option; a check would push the label off centre.
+                icon = {},
             ) { Text(label(option), maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
     }
