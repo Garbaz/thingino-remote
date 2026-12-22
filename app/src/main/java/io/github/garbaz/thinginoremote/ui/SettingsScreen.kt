@@ -4,8 +4,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,11 +42,10 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedIconButton
 import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RichTooltip
@@ -63,7 +60,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TooltipAnchorPosition
 import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -78,6 +74,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
@@ -172,28 +169,34 @@ private fun CamerasSection(vm: CameraController) {
             LinkState.Failed -> (connection as? Connection.Failed)?.message ?: "No access to the local network"
             else -> link.name
         }
+        // The button and the name say by their colour how it stands.
+        val color = when (link) {
+            LinkState.Connected -> MaterialTheme.colorScheme.primary
+            LinkState.Failed -> MaterialTheme.colorScheme.error
+            else -> Color.Unspecified
+        }
         val connect = rememberLocalNetworkAccess(vm) { vm.switchTo(camera.id) }
         ListItem(
-            leadingContent = {
-                LinkButton(link, camera.label) {
-                    when {
-                        link == LinkState.Off || link == LinkState.Disconnecting -> connect()
-                        // Asks for the access again.
-                        connection == Connection.NoLocalNetwork -> connect()
-                        else -> vm.disconnect()
-                    }
-                }
-            },
             supportingContent = {
                 OneLine(
                     listOfNotNull(camera.host, status).joinToString(" · "),
-                    color = if (link == LinkState.Failed) MaterialTheme.colorScheme.error else Color.Unspecified,
+                    color = if (link == LinkState.Failed) color else Color.Unspecified,
                 )
             },
             trailingContent = {
-                IconButton(onClick = { editing = camera }) { Icon(Icons.Default.Edit, contentDescription = "Edit") }
+                Row {
+                    LinkButton(link, camera.label, color) {
+                        when {
+                            link == LinkState.Off || link == LinkState.Disconnecting -> connect()
+                            // Asks for the access again.
+                            connection == Connection.NoLocalNetwork -> connect()
+                            else -> vm.disconnect()
+                        }
+                    }
+                    IconButton(onClick = { editing = camera }) { Icon(Icons.Default.Edit, contentDescription = "Edit") }
+                }
             },
-        ) { Text(camera.label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        ) { Text(camera.label, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis) }
     }
     // The button asks again, until Android stops asking.
     if (connection == Connection.NoLocalNetwork) {
@@ -201,12 +204,7 @@ private fun CamerasSection(vm: CameraController) {
     }
     ListItem(
         Modifier.clickable { adding = true },
-        // As wide as the cameras' buttons.
-        leadingContent = {
-            Box(Modifier.minimumInteractiveComponentSize(), contentAlignment = Alignment.Center) {
-                Icon(Icons.Default.Add, contentDescription = null)
-            }
-        },
+        leadingContent = { Icon(Icons.Default.Add, contentDescription = null) },
     ) { Text("Add camera") }
     if (adding) CameraDialog(vm, null, onDismiss = { adding = false })
     editing?.let { CameraDialog(vm, it, onDismiss = { editing = null }) }
@@ -214,36 +212,17 @@ private fun CamerasSection(vm: CameraController) {
 
 private enum class LinkState { Off, Connecting, Connected, Disconnecting, Failed }
 
-/**
- * Connects to a camera and disconnects from it: a ring that turns while either is under way, and is filled
- * while connected.
- */
+/** Connects to a camera and disconnects from it; a ring turns around it while either is under way. */
 @Composable
-private fun LinkButton(link: LinkState, camera: String, onClick: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    val underWay = link == LinkState.Connecting || link == LinkState.Disconnecting
-    val fill by animateColorAsState(if (link == LinkState.Connected) colors.primary else Color.Transparent, label = "fill")
-    val ring = when (link) {
-        LinkState.Failed -> colors.error
-        LinkState.Off -> colors.outline
-        // The turning ring takes its place.
-        else -> Color.Transparent
-    }
-    val icon = when (link) {
-        LinkState.Connected -> colors.onPrimary
-        LinkState.Failed -> colors.error
-        else -> colors.onSurfaceVariant
-    }
+private fun LinkButton(link: LinkState, camera: String, color: Color, onClick: () -> Unit) {
+    val action = if (link == LinkState.Off || link == LinkState.Disconnecting) "Connect to" else "Disconnect from"
     Box(contentAlignment = Alignment.Center) {
-        OutlinedIconButton(
-            onClick = onClick,
-            colors = IconButtonDefaults.outlinedIconButtonColors(containerColor = fill, contentColor = icon),
-            border = BorderStroke(2.dp, ring),
-        ) {
-            val action = if (link == LinkState.Off || link == LinkState.Disconnecting) "Connect to" else "Disconnect from"
-            Icon(Link, contentDescription = "$action $camera")
+        IconButton(onClick = onClick) {
+            Icon(Link, contentDescription = "$action $camera", tint = color.takeOrElse { LocalContentColor.current })
         }
-        if (underWay) CircularProgressIndicator(Modifier.size(40.dp), strokeWidth = 2.dp)
+        if (link == LinkState.Connecting || link == LinkState.Disconnecting) {
+            CircularProgressIndicator(Modifier.size(36.dp), strokeWidth = 2.dp)
+        }
     }
 }
 
