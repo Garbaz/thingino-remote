@@ -10,6 +10,9 @@ import java.net.URLEncoder
 
 class HttpException(val code: Int, message: String) : IOException(message)
 
+/** The camera answered with something other than JSON, as its web server does for a page it does not have. */
+class NotJsonException(path: String) : IOException("No data from ${path.substringBefore('?')}")
+
 /** A response whose body is still on the wire; close it to close the connection. */
 class HttpStream(val code: Int, val headers: Map<String, String>, val body: InputStream, private val socket: Socket) :
     AutoCloseable {

@@ -314,7 +314,7 @@ private fun PanTiltSection(vm: CameraController, motors: MotorParams) {
             "It needs a camera whose motors turn continuously (thingino-motors v2).",
         below = {
             CompositionLocalProvider(LocalEnabled provides motors.continuous) {
-                Choice(PanControl.entries, vm.panControlNow, { it.name }) { vm.changePanControl(it) }
+                Choice(PanControl.entries, vm.panControlNow ?: PanControl.Arrows, { it.name }) { vm.changePanControl(it) }
             }
         },
     )

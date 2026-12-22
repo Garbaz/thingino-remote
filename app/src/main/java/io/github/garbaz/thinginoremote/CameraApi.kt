@@ -6,7 +6,15 @@ import java.net.URLEncoder
 
 data class Device(val name: String, val hostname: String, val model: String, val firmware: String)
 
-data class Stream(val id: Int, val enabled: Boolean, val width: Int, val height: Int, val recording: Boolean)
+/** [rtspUrl] is the stream's address with its login, where the camera reports it (raptor). */
+data class Stream(
+    val id: Int,
+    val enabled: Boolean,
+    val width: Int,
+    val height: Int,
+    val recording: Boolean,
+    val rtspUrl: String?,
+)
 
 /** What the camera is doing now, from /api/v1/state. */
 data class CameraState(
@@ -43,7 +51,12 @@ class CameraApi(val http: Http) {
     private fun json(method: String, path: String, body: JSONObject? = null): JSONObject {
         val bytes = http.request(method, path, body?.toString()?.toByteArray())
         val text = bytes.toString(Charsets.UTF_8).trim()
-        return if (text.isEmpty()) JSONObject() else JSONObject(text)
+        if (text.isEmpty()) return JSONObject()
+        return try {
+            JSONObject(text)
+        } catch (e: org.json.JSONException) {
+            throw NotJsonException(path)
+        }
     }
 
     fun device(): Device = json("GET", agent("/device")).run {
@@ -60,6 +73,7 @@ class CameraApi(val http: Http) {
             Stream(
                 it.optInt("id"), it.optBoolean("enabled", true), it.optInt("width"), it.optInt("height"),
                 it.optBoolean("recording_active"),
+                it.optStringOrNull("rtsp_url"),
             )
         }
         CameraState(
@@ -90,8 +104,13 @@ class CameraApi(val http: Http) {
     /**
      * The video recorder's settings as its web page edits them (tool-record.cgi), with the storage
      * manager that deletes the oldest recordings when the card fills up. "mounts" lists the choices.
+     * Null where the camera has no such page, as with the raptor streamer.
      */
-    fun recorder(): JSONObject = json("GET", "/x/tool-record.cgi").getJSONObject("data")
+    fun recorder(): JSONObject? = try {
+        json("GET", "/x/tool-record.cgi").getJSONObject("data")
+    } catch (e: NotJsonException) {
+        null
+    }
 
     /** Saves all of [video] (the "video" object from [recorder], changed); the form has no partial updates. */
     fun saveRecorder(video: JSONObject) {

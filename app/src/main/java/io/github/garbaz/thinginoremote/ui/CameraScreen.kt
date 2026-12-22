@@ -116,10 +116,11 @@ fun CameraScreen(vm: CameraController, onRecordings: () -> Unit, onSettings: () 
         Box(Modifier.align(Alignment.Center).aspectRatio(aspect)) {
             val showPreview = vm.visible && connected
             LivePreview(if (showPreview) vm.previewUri else null, Modifier.fillMaxSize())
-            if (connected && vm.motors != null) {
+            if (connected) {
                 when (vm.panControlNow) {
                     PanControl.Arrows -> PanTilt(vm)
                     PanControl.Drag -> Drive(vm, Modifier.fillMaxSize())
+                    null -> {}
                 }
             }
         }

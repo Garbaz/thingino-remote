@@ -97,9 +97,9 @@ class CameraController(private val app: Application) {
     /** The preferred way to pan and tilt; [panControlNow] is what the camera gets. */
     var panControl by mutableStateOf(settings.panControl); private set
 
-    /** The preference where the camera takes continuous moves; arrows where it does not. */
-    val panControlNow: PanControl
-        get() = if (motors?.continuous == true) panControl else PanControl.Arrows
+    /** The preference where the camera takes continuous moves, arrows where not; null until known. */
+    val panControlNow: PanControl?
+        get() = motors?.let { if (it.continuous) panControl else PanControl.Arrows }
 
     fun changePanControl(control: PanControl) {
         settings.panControl = control
@@ -208,17 +208,20 @@ class CameraController(private val app: Application) {
             val rec = io { api.recorder() }
             val r = io { api.motorParams() }
             val list = io { api.presets() }
+            val s = io { api.state() }
             if (this.api !== api) return
             config = c
             recorder = rec
             motors = r
             presets = list
-            previewUri = api.rtspLogin(c)?.let { login ->
-                val host = api.http.host.substringBefore(':')
-                val user = Uri.encode(login.username) + ":" + Uri.encode(login.password)
-                Uri.parse("rtsp://$user@$host:${login.port}/${api.rtspEndpoint(c, 1)}")
-            }
-            poll({ it.state() }) { state = it }
+            state = s
+            // The substream's address as the camera reports it, else put together from prudynt's settings.
+            previewUri = s.streams.firstOrNull { it.id == 1 }?.rtspUrl?.let(Uri::parse)
+                ?: api.rtspLogin(c)?.let { login ->
+                    val host = api.http.host.substringBefore(':')
+                    val user = Uri.encode(login.username) + ":" + Uri.encode(login.password)
+                    Uri.parse("rtsp://$user@$host:${login.port}/${api.rtspEndpoint(c, 1)}")
+                }
             poll({ it.position() }) { position = it }
         } catch (e: IOException) {
             if (this.api === api) connection = Connection.Failed(describe(e))
