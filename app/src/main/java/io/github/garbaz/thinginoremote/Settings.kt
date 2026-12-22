@@ -26,4 +26,9 @@ class Settings(context: Context) {
     var newestFirst: Boolean
         get() = prefs.getBoolean("newestFirst", true)
         set(v) = prefs.edit { putBoolean("newestFirst", v) }
+
+    /** How far an arrow moves the camera per tap. */
+    var step: Step
+        get() = Step.entries.firstOrNull { it.name == prefs.getString("step", null) } ?: Step.Fine
+        set(v) = prefs.edit { putString("step", v.name) }
 }

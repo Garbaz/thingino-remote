@@ -19,11 +19,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import kotlin.math.abs
-import kotlin.math.atan2
-import kotlin.math.cos
-import kotlin.math.roundToInt
-import kotlin.math.sin
 import java.io.IOException
 
 sealed interface Connection {
@@ -83,6 +78,8 @@ class CameraController(private val app: Application) {
     /** A settings change is on its way to the camera, and its settings are read back afterwards. */
     var applying by mutableStateOf(false); private set
 
+    var step by mutableStateOf(settings.step); private set
+
     /** Recording is being started or stopped; the camera takes a moment. */
     var recordPending by mutableStateOf(false); private set
 
@@ -92,6 +89,11 @@ class CameraController(private val app: Application) {
 
     init {
         connect()
+    }
+
+    fun changeStep(step: Step) {
+        settings.step = step
+        this.step = step
     }
 
     fun configure(host: String, apiKey: String) {
@@ -227,77 +229,7 @@ class CameraController(private val app: Application) {
         }
     }
 
-    /** The direction a drag wants the camera to turn, in radians (+y is up), or null when none. */
-    private var heading: Double? = null
-    private var driver: Job? = null
-
-    /**
-     * Turns the camera in the direction of [dx], [dy] (+y is up) until called with zero. Without a speed
-     * to give the motors, this is one move toward the end of travel in that direction at the camera's own
-     * motor speed, renewed when the direction turns, and stopped at the end.
-     */
-    fun drive(dx: Float, dy: Float) {
-        heading = if (dx == 0f && dy == 0f) null else atan2(dy.toDouble(), dx.toDouble())
-        val api = api ?: return
-        val range = motors ?: return
-        if (driver?.isActive == true || heading == null) return
-        busy = true
-        driver = scope.launch {
-            var driving: Double? = null
-            try {
-                while (true) {
-                    val wanted = heading ?: break
-                    if (driving == null || turn(wanted, driving) > RESTEER_RAD) {
-                        val from = io { api.position() }
-                        val (x, y) = travelEnd(from, wanted, range)
-                        io { api.moveTo(x, y) }
-                        driving = wanted
-                    }
-                    delay(DRIVE_CHECK_MS)
-                }
-                io { api.stop() }
-                poll({ it.position() }) { position = it }
-            } catch (e: IOException) {
-                message = "Move: ${describe(e)}"
-            } finally {
-                busy = false
-            }
-        }
-    }
-
-    /** A motor speed change is on its way to the camera. */
-    var speedPending by mutableStateOf(false); private set
-
-    /** Sets the speed both motors turn at, and shows the speed the camera answers with. */
-    fun setMotorSpeed(speed: Int) {
-        val api = api ?: return
-        if (speedPending) return
-        speedPending = true
-        scope.launch {
-            try {
-                motors = io { api.setMotorSpeed(speed) }
-            } catch (e: IOException) {
-                message = "Motor speed: ${describe(e)}"
-            } finally {
-                speedPending = false
-            }
-        }
-    }
-
-    /** The angle between two directions, 0 to pi. */
-    private fun turn(a: Double, b: Double) = abs(atan2(sin(a - b), cos(a - b)))
-
-    /** Where a straight line from [from] in direction [angle] leaves the motors' range. */
-    private fun travelEnd(from: Position, angle: Double, range: MotorParams): Pair<Int, Int> {
-        val cx = cos(angle)
-        val cy = sin(angle)
-        // How far the line goes until it meets each side it heads for; the nearer side ends it.
-        val tx = if (cx > 1e-6) (range.pan - from.x) / cx else if (cx < -1e-6) -from.x / cx else Double.MAX_VALUE
-        val ty = if (cy > 1e-6) (range.tilt - from.y) / cy else if (cy < -1e-6) -from.y / cy else Double.MAX_VALUE
-        val t = minOf(tx, ty).coerceAtLeast(0.0)
-        return (from.x + cx * t).roundToInt().coerceIn(0, range.pan) to
-            (from.y + cy * t).roundToInt().coerceIn(0, range.tilt)
-    }
+    fun move(dx: Int, dy: Int) = command("Move") { io { it.move(dx, dy) } }
 
     fun goToPreset(preset: Preset) = command("Go to ${preset.name}") { io { it.goToPreset(preset.id) } }
 
@@ -474,9 +406,6 @@ class CameraController(private val app: Application) {
         private const val TAG = "CameraController"
         private const val STATE_INTERVAL_MS = 5_000L
         private const val MAX_DEPTH = 8
-        const val DRIVE_CHECK_MS = 50L
-        /** A drag that turns this far (15°) sends a new move. */
-        val RESTEER_RAD = Math.toRadians(15.0)
         const val DEFAULT_MOUNT = "/mnt/mmcblk0p1"
         const val DOWNLOAD_FOLDER = "Thingino"
     }

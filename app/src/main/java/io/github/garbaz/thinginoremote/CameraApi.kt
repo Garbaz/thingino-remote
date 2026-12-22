@@ -22,8 +22,8 @@ data class CameraState(
 data class Position(val x: Int, val y: Int, val moving: Boolean)
 
 /** The motors' steps end to end, and the initial position the camera takes on start. */
-/** The pan and tilt range in steps, and the motors' speeds in steps per second. */
-data class MotorParams(val pan: Int, val tilt: Int, val speedPan: Int, val speedTilt: Int)
+/** The pan and tilt range in steps. */
+data class MotorParams(val pan: Int, val tilt: Int)
 
 data class Preset(val id: Int, val name: String, val x: Int, val y: Int)
 
@@ -140,15 +140,7 @@ class CameraApi(val http: Http) {
 
     fun motorParams(): MotorParams = json("GET", "/x/json-motor-params.cgi").toMotorParams()
 
-    /** Sets both motors' speed; the camera applies it at once and answers with its parameters. */
-    fun setMotorSpeed(speed: Int): MotorParams {
-        val form = "speed_pan=$speed&speed_tilt=$speed"
-        val bytes = http.request("POST", "/x/json-motor-params.cgi", form.toByteArray(), "application/x-www-form-urlencoded")
-        return JSONObject(bytes.toString(Charsets.UTF_8)).toMotorParams()
-    }
-
-    private fun JSONObject.toMotorParams() =
-        MotorParams(optInt("steps_pan"), optInt("steps_tilt"), optInt("speed_pan"), optInt("speed_tilt"))
+    private fun JSONObject.toMotorParams() = MotorParams(optInt("steps_pan"), optInt("steps_tilt"))
 
     fun position(): Position = motor("d=j").getJSONObject("message").run {
         // status is "0" when the motors stand still
@@ -160,13 +152,7 @@ class CameraApi(val http: Http) {
         motor("d=g&x=$dx&y=$dy")
     }
 
-    fun moveTo(x: Int, y: Int) {
-        motor("d=x&x=$x&y=$y")
-    }
 
-    fun stop() {
-        motor("d=s")
-    }
 
     fun presets(): List<Preset> =
         motor("d=pg").getJSONObject("message").optJSONArray("presets").objects().map {

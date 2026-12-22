@@ -1,7 +1,6 @@
 package io.github.garbaz.thinginoremote.ui
 
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -9,8 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
-import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -19,6 +17,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -53,28 +52,34 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import io.github.garbaz.thinginoremote.CameraController
 import io.github.garbaz.thinginoremote.Connection
 import io.github.garbaz.thinginoremote.Preset
-import kotlin.math.cos
-import kotlin.math.sin
+import io.github.garbaz.thinginoremote.Step
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 val RecordRed = Color(0xFFE53935)
 val Scrim = Color(0x99000000)
@@ -105,7 +110,7 @@ fun CameraScreen(vm: CameraController, onRecordings: () -> Unit, onSettings: () 
         Box(Modifier.align(Alignment.Center).aspectRatio(aspect)) {
             val showPreview = vm.visible && connected
             LivePreview(if (showPreview) vm.previewUri else null, Modifier.fillMaxSize())
-            if (connected && vm.motors != null) Drive(vm, Modifier.fillMaxSize())
+            if (connected && vm.motors != null) PanTilt(vm)
         }
 
         Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(12.dp)) {
@@ -121,7 +126,7 @@ fun CameraScreen(vm: CameraController, onRecordings: () -> Unit, onSettings: () 
                 ) {
                     RecordButton(vm)
                     Presets(vm)
-                    SpeedChoice(vm)
+                    StepChoice(vm)
                 }
             } else {
                 // Both sides equally wide keep the record button in the middle.
@@ -132,7 +137,7 @@ fun CameraScreen(vm: CameraController, onRecordings: () -> Unit, onSettings: () 
                 ) {
                     Box(Modifier.width(PresetsWidth), contentAlignment = Alignment.Center) { Presets(vm) }
                     RecordButton(vm)
-                    Box(Modifier.width(PresetsWidth), contentAlignment = Alignment.Center) { SpeedChoice(vm) }
+                    Box(Modifier.width(PresetsWidth), contentAlignment = Alignment.Center) { StepChoice(vm) }
                 }
             }
             SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 120.dp))
@@ -206,63 +211,59 @@ fun RoundIcon(icon: ImageVector, label: String, modifier: Modifier = Modifier, e
     }
 }
 
-/**
- * Pans and tilts while a finger drags on the picture, in the direction of the arrow from where it went
- * down to where it is.
- */
+/** Eight arrows along the edges and in the corners of the picture. */
 @Composable
-private fun Drive(vm: CameraController, modifier: Modifier) {
-    var start by remember { mutableStateOf<Offset?>(null) }
-    var end by remember { mutableStateOf(Offset.Zero) }
-    Canvas(
-        modifier.pointerInput(vm) {
-            fun send() {
-                val v = end - (start ?: return)
-                // Screen y grows downwards, the camera's upwards.
-                vm.drive(v.x, -v.y)
+private fun PanTilt(vm: CameraController) {
+    Box(Modifier.fillMaxSize().padding(4.dp)) {
+        for (dx in -1..1) for (dy in -1..1) {
+            if (dx == 0 && dy == 0) continue
+            // Up (+y on the camera) is at the top.
+            val alignment = Alignment { size, space, _ ->
+                IntOffset((space.width - size.width) * (dx + 1) / 2, (space.height - size.height) * (1 - dy) / 2)
             }
-            awaitEachGesture {
-                val down = awaitFirstDown()
-                // Moved past the touch slop, it is a drag; the arrow still starts where the finger went down.
-                val moved = awaitTouchSlopOrCancellation(down.id) { change, _ -> change.consume() }
-                    ?: return@awaitEachGesture
-                start = down.position
-                end = moved.position
-                try {
-                    send()
-                    drag(moved.id) { change ->
-                        change.consume()
-                        end = change.position
-                        send()
-                    }
-                } finally {
-                    // Also when the gesture is cut off, as by leaving the screen mid-drag.
-                    start = null
-                    vm.drive(0f, 0f)
-                }
-            }
-        },
-    ) {
-        val from = start ?: return@Canvas
-        // A soft shadow under the white keeps the arrow visible on a bright picture.
-        drawArrow(from, end, Color.Black.copy(alpha = 0.4f), 8.dp.toPx())
-        drawArrow(from, end, Color.White, 4.dp.toPx())
+            Arrow(dx, dy, Modifier.align(alignment)) { vm.move(dx * vm.step.steps, dy * vm.step.steps) }
+        }
     }
 }
 
-private fun DrawScope.drawArrow(from: Offset, to: Offset, color: Color, width: Float) {
-    drawCircle(color, radius = width * 1.5f, center = from)
-    drawLine(color, from, to, width, StrokeCap.Round)
-    val length = (to - from).getDistance()
-    if (length < 1f) return
-    val back = (from - to) / length * 16.dp.toPx()
-    for (angle in listOf(35.0, -35.0)) {
-        val a = Math.toRadians(angle)
-        val side = Offset(
-            (back.x * cos(a) - back.y * sin(a)).toFloat(),
-            (back.x * sin(a) + back.y * cos(a)).toFloat(),
+private val ArrowLabels = mapOf(
+    (0 to 1) to "Up", (1 to 1) to "Up right", (1 to 0) to "Right", (1 to -1) to "Down right",
+    (0 to -1) to "Down", (-1 to -1) to "Down left", (-1 to 0) to "Left", (-1 to 1) to "Up left",
+)
+
+/** Moves one step per tap; held, it keeps moving. A soft shadow keeps it visible on a bright picture. */
+@Composable
+private fun Arrow(dx: Int, dy: Int, modifier: Modifier, onStep: () -> Unit) {
+    val step by rememberUpdatedState(onStep)
+    val scope = rememberCoroutineScope()
+    // The arrow points up; turned clockwise for the other directions.
+    val angle = Math.toDegrees(kotlin.math.atan2(dx.toDouble(), dy.toDouble())).toFloat()
+    Box(
+        modifier.size(56.dp)
+            .semantics { contentDescription = ArrowLabels.getValue(dx to dy); role = Role.Button }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown()
+                    step()
+                    val repeat = scope.launch {
+                        delay(500)
+                        while (true) {
+                            step()
+                            delay(350)
+                        }
+                    }
+                    waitForUpOrCancellation()
+                    repeat.cancel()
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            ArrowUpward, null,
+            tint = Color.Black.copy(alpha = 0.6f),
+            modifier = Modifier.size(32.dp).rotate(angle).offset(y = 1.dp).blur(3.dp),
         )
-        drawLine(color, to, to + side, width, StrokeCap.Round)
+        Icon(ArrowUpward, null, tint = Color.White, modifier = Modifier.size(32.dp).rotate(angle))
     }
 }
 
@@ -344,62 +345,37 @@ private fun Presets(vm: CameraController) {
     }
 }
 
-/** The speed the motors turn at while dragging: a camera setting, so its value shows. */
+/** How far the arrows move the camera: a setting, so its value shows. */
 @Composable
-private fun SpeedChoice(vm: CameraController) {
-    val motors = vm.motors
-    val current = motors?.speedPan ?: 0
+private fun StepChoice(vm: CameraController) {
+    val enabled = vm.connection is Connection.Connected && vm.motors != null
     var open by remember { mutableStateOf(false) }
     Box {
-        Pill(
-            Speed, "Motor speed",
-            enabled = vm.connection is Connection.Connected && motors != null,
-            value = current.toString(),
-            pending = vm.speedPending,
-            onClick = { open = true },
-        )
+        Pill(OpenWith, "Step size", enabled, value = vm.step.name, onClick = { open = true })
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            (MotorSpeeds + current).filter { it > 0 }.distinct().sortedDescending().forEach { speed ->
-                val chosen = motors != null && speed == motors.speedPan && speed == motors.speedTilt
+            Step.entries.forEach { step ->
                 DropdownMenuItem(
-                    text = { Text(speed.toString()) },
-                    trailingIcon = { if (chosen) Icon(Icons.Default.Check, contentDescription = "Selected") },
-                    onClick = { open = false; if (!chosen) vm.setMotorSpeed(speed) },
+                    text = { Text(step.name) },
+                    trailingIcon = { if (step == vm.step) Icon(Icons.Default.Check, contentDescription = "Selected") },
+                    onClick = { open = false; vm.changeStep(step) },
                 )
             }
         }
     }
 }
 
-/** Steps per second to choose from; the camera's default, 900, is the fastest. */
-private val MotorSpeeds = listOf(900, 600, 400, 250, 150, 100)
-
-/**
- * What a menu over the picture is about, its value if it holds one, and the menu's arrow. While a choice
- * waits for the camera, a progress indicator takes the icon's place.
- */
+/** What a menu over the picture is about, its value if it holds one, and the menu's arrow. */
 @Composable
-private fun Pill(
-    icon: ImageVector,
-    label: String,
-    enabled: Boolean,
-    value: String? = null,
-    pending: Boolean = false,
-    onClick: () -> Unit,
-) {
+private fun Pill(icon: ImageVector, label: String, enabled: Boolean, value: String? = null, onClick: () -> Unit) {
     val tint = if (enabled) Color.White else Color.Gray
     Row(
         Modifier.clip(RoundedCornerShape(24.dp)).background(Scrim)
-            .clickable(enabled = enabled && !pending, onClickLabel = label, onClick = onClick)
+            .clickable(enabled = enabled, onClickLabel = label, onClick = onClick)
             .padding(start = 12.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        if (pending) {
-            CircularProgressIndicator(Modifier.size(20.dp), color = tint, strokeWidth = 2.dp)
-        } else {
-            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
-        }
+        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
         if (value != null) Text(value, style = MaterialTheme.typography.labelLarge, color = tint, maxLines = 1)
         Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
     }
