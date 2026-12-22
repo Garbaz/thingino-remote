@@ -1,0 +1,6 @@
+- Save several cameras and switch between them
+- Works with cameras that have no motors, and shows only the settings a camera has
+- Unexpected answers from a camera no longer crash the app
+- Report an issue from the settings, with the app's log
+- API keys are no longer included in Android's backup
+- New icon

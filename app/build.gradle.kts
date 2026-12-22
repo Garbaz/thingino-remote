@@ -43,8 +43,8 @@ android {
         targetSdk = 37
         // Set by scripts/release.sh, which tags the release v<versionName>; F-Droid reads both
         // values from the tagged source.
-        versionCode = 2
-        versionName = "0.1.0-dev.1"
+        versionCode = 3
+        versionName = "0.1.0-dev.2"
     }
 
     signingConfigs {
