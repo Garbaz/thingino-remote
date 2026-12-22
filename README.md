@@ -1,7 +1,7 @@
 # <img src="fastlane/metadata/android/en-US/images/icon.png" alt="" width="48" align="absmiddle"> Thingino Remote
 
 [![GitHub](https://img.shields.io/badge/GitHub-Garbaz%2Fthingino--remote-blue?logo=github)](https://github.com/Garbaz/thingino-remote)
-[![Release](https://img.shields.io/github/v/release/Garbaz/thingino-remote)](https://github.com/Garbaz/thingino-remote/releases)
+[![Release](https://img.shields.io/github/v/release/Garbaz/thingino-remote?include_prereleases)](https://github.com/Garbaz/thingino-remote/releases)
 ![Android](https://img.shields.io/badge/Android-10%2B-3DDC84?logo=android&logoColor=white)
 [![Build](https://img.shields.io/github/actions/workflow/status/Garbaz/thingino-remote/build.yml?branch=main&label=build)](https://github.com/Garbaz/thingino-remote/actions/workflows/build.yml)
 [![License](https://img.shields.io/github/license/Garbaz/thingino-remote)](LICENSE)
