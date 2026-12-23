@@ -183,14 +183,12 @@ private fun TopBar(vm: CameraController, landscape: Boolean, bar: Dp, onRecordin
         if (landscape) {
             Column(Modifier.align(Alignment.TopStart), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 recordings()
-                Sound(vm)
                 if (bar >= 96.dp) CameraLabel(vm, Modifier.widthIn(max = bar - 24.dp))
             }
         } else {
             // Up to the settings button at the other end.
             Row(Modifier.align(Alignment.TopStart).padding(end = 56.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 recordings()
-                Sound(vm)
                 CameraLabel(vm, Modifier.weight(1f, fill = false))
             }
         }
@@ -432,16 +430,6 @@ private fun Snapshot(vm: CameraController) {
         if (vm.takingSnapshot) CircularProgressIndicator(Modifier.size(36.dp), color = Color.White, strokeWidth = 2.dp)
     }
     vm.snapshot?.let { SnapshotDialog(vm, it) }
-}
-
-/** Whether the preview plays the camera's sound. */
-@Composable
-private fun Sound(vm: CameraController) {
-    if (vm.previewStream?.audio != true) return
-    RoundIcon(
-        if (vm.sound) VolumeUp else VolumeOff, if (vm.sound) "Mute" else "Unmute",
-        enabled = vm.connection is Connection.Connected,
-    ) { vm.changeSound(!vm.sound) }
 }
 
 /**

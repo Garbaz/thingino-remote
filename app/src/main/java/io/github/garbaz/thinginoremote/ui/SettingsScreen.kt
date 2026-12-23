@@ -104,7 +104,6 @@ import io.github.garbaz.thinginoremote.AppLog
 import io.github.garbaz.thinginoremote.CameraController
 import io.github.garbaz.thinginoremote.Connection
 import io.github.garbaz.thinginoremote.LocalNetwork
-import io.github.garbaz.thinginoremote.MotorParams
 import io.github.garbaz.thinginoremote.PanControl
 import io.github.garbaz.thinginoremote.R
 import io.github.garbaz.thinginoremote.REPOSITORY
@@ -150,12 +149,12 @@ fun SettingsScreen(vm: CameraController, onBack: () -> Unit) {
         Column(Modifier.padding(padding).verticalScroll(scroll).padding(bottom = 88.dp)) {
             CamerasSection(vm)
             if (connected) {
+                LiveViewSection(vm)
                 // While the changes are applied, the controls wait for the camera's answer.
                 CompositionLocalProvider(LocalEnabled provides !vm.applying) {
                     RecordingSection(vm)
                     vm.config?.let { ImageSection(vm, it) }
                 }
-                vm.motors?.let { PanTiltSection(vm, it) }
             }
             About(vm, onLicenses = { sub = SubPage.Licenses }, onLog = { sub = SubPage.Log })
         }
@@ -585,11 +584,18 @@ private fun ImageSection(vm: CameraController, config: JSONObject) {
     }
 }
 
+/** How this phone shows and steers the camera; the camera has no part in it, so it counts at once. */
 @Composable
-private fun PanTiltSection(vm: CameraController, motors: MotorParams) {
-    Section("Pan and tilt")
-    Setting(
-        "Preview controls",
+private fun LiveViewSection(vm: CameraController) {
+    val hasSound = vm.previewStream?.audio == true
+    val motors = vm.motors
+    if (!hasSound && motors == null) return
+    Section("Live view")
+    if (hasSound) Setting("Sound", "Plays the camera's sound on this phone while you watch. Recordings are not affected.") {
+        Switch(vm.sound, onCheckedChange = vm::changeSound)
+    }
+    if (motors != null) Setting(
+        "Pan and tilt",
         "Arrows: tap an arrow to move one step, hold it to keep moving.\n\n" +
             "Aim: draw an arrow on the picture. When you let go, the camera turns until what is at the arrow's tip is where the arrow began.\n\n" +
             "Joystick: drag and hold; the camera turns that way until you let go, faster the further you drag." +
