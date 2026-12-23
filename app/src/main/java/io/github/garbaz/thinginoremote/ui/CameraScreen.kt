@@ -107,7 +107,12 @@ fun CameraScreen(vm: CameraController, onRecordings: () -> Unit, onSettings: () 
 
         Box(Modifier.align(Alignment.Center).aspectRatio(aspect)) {
             val showPreview = vm.visible && connected
-            LivePreview(if (showPreview) vm.previewUri else null, vm.sound, Modifier.fillMaxSize())
+            LivePreview(
+                if (showPreview) vm.previewUri else null,
+                expected = vm.connection == Connection.Connecting || connected && (vm.previewUri != null || !vm.previewKnown),
+                sound = vm.sound,
+                Modifier.fillMaxSize(),
+            )
             if (connected) {
                 when (vm.panControlNow) {
                     PanControl.Arrows -> PanTilt(vm)
@@ -253,7 +258,8 @@ private fun Status(vm: CameraController, onSettings: () -> Unit, modifier: Modif
         when (val connection = vm.connection) {
             Connection.NotConfigured -> FilledTonalButton(onClick = onSettings) { Text("Set up camera") }
             Connection.Disconnected -> FilledTonalButton(onClick = vm::reconnect) { Text("Connect") }
-            Connection.Connecting -> CircularProgressIndicator(color = Color.White)
+            // The preview shows that there is something to wait for, until there is a picture.
+            Connection.Connecting -> Unit
             Connection.NoLocalNetwork -> LocalNetworkRequest()
             is Connection.Failed -> {
                 Text(connection.message, color = Color.White, textAlign = TextAlign.Center)

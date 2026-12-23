@@ -123,11 +123,13 @@ class CameraApi(val http: Http) {
 
     /** The image sensor's size and frame rate, from the kernel; null if it does not tell. */
     fun sensor(): Sensor? {
-        // One folder per sensor with newer drivers.
-        val folder = listOf("/proc/jz/sensor/sensor0", "/proc/jz/sensor").firstOrNull { number("$it/width") != null } ?: return null
-        val width = number("$folder/width") ?: return null
-        val height = number("$folder/height") ?: return null
-        return Sensor(width, height, number("$folder/fps") ?: number("$folder/max_fps") ?: 30)
+        val folder = "/proc/jz/sensor"
+        // Newer drivers have one folder per sensor.
+        val first = if (number("$folder/width") != null) folder else "$folder/sensor0"
+        val width = number("$first/width") ?: return null
+        val height = number("$first/height") ?: return null
+        // "fps" is the rate it runs at now, which is what the streamer asked for.
+        return Sensor(width, height, number("$folder/max_fps") ?: number("$first/max_fps") ?: 30)
     }
 
     /** The number in a small file on the camera, whose length it reports as 0 for those of the kernel. */
@@ -188,6 +190,30 @@ class CameraApi(val http: Http) {
         val bytes = http.request("POST", "/x/tool-record.cgi", form.toByteArray(), "application/x-www-form-urlencoded")
         val response = JSONObject(bytes.toString(Charsets.UTF_8))
         response.optJSONObject("error")?.let { throw HttpException(400, it.optString("message", "Saving failed")) }
+    }
+
+    /** Whether movement in the picture makes the camera save a clip; null if it cannot. */
+    fun recordsOnMotion(): Boolean? {
+        val saves = setting(MOTION_TO_STORAGE, "enabled") as? Boolean ?: return null
+        return saves && setting("motion/enabled", "enabled") == true && setting("send2/services/storage/send-video", "send_video") == true
+    }
+
+    /**
+     * Makes movement in the picture save a clip, or no longer. Thingino's motion detection has outputs, one
+     * of which saves to storage; unless that is set up already, its clips go to [folder] on [mount], named
+     * after [template]. The detection itself stays on, as other outputs may use it.
+     */
+    fun setRecordOnMotion(on: Boolean, mount: String, folder: String, template: String) {
+        if (on) {
+            val current = json("GET", "/x/json-config-send2.cgi").optJSONObject("config")?.optJSONObject("storage")
+            val storage = JSONObject().put("send_video", true)
+            if (current?.optString("mount").isNullOrBlank()) {
+                storage.put("mount", mount).put("device_path", folder).put("template", template)
+            }
+            json("POST", "/x/json-config-send2.cgi", JSONObject().put("config", JSONObject().put("storage", storage)))
+        }
+        setSetting(MOTION_TO_STORAGE, "enabled", on)
+        if (on) setSetting("motion/enabled", "enabled", true)
     }
 
     fun setPrivacy(enabled: Boolean) {
@@ -298,6 +324,8 @@ class CameraApi(val http: Http) {
     fun filePath(path: String) = "/x/tool-file-manager.cgi?play=${enc(path)}"
 
     companion object {
+        private const val MOTION_TO_STORAGE = "motion/outputs/send2/storage"
+
         fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
     }
 }

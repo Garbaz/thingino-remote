@@ -105,6 +105,10 @@ class CameraController(private val app: Application) {
     /** Settings [config] leaves out; null where the camera has none. */
     var micEnabled by mutableStateOf<Boolean?>(null); private set
     var motionSensitivity by mutableStateOf<Int?>(null); private set
+    var recordOnMotion by mutableStateOf<Boolean?>(null); private set
+
+    /** Settings changed on the screen and not yet on the camera, by path; see [change]. */
+    var changes by mutableStateOf<Map<String, Any>>(emptyMap()); private set
 
     var sensor by mutableStateOf<Sensor?>(null); private set
 
@@ -114,12 +118,15 @@ class CameraController(private val app: Application) {
     /** The RTSP address of the substream, with its login, for the preview. */
     var previewUri by mutableStateOf<Uri?>(null); private set
 
+    /** The camera has told all it will about [previewUri]: if that is null, there is no preview. */
+    var previewKnown by mutableStateOf(false); private set
+
     var message by mutableStateOf<String?>(null)
 
     /** A command is running; the controls wait for it. */
     var busy by mutableStateOf(false); private set
 
-    /** A settings change is on its way to the camera, and its settings are read back afterwards. */
+    /** The settings changes are on their way to the camera, and its settings are read back afterwards. */
     var applying by mutableStateOf(false); private set
 
     var step by mutableStateOf(settings.step); private set
@@ -135,6 +142,9 @@ class CameraController(private val app: Application) {
     /** A screen is visible; the preview only plays meanwhile. */
     var visible by mutableStateOf(false); private set
     private var poller: Job? = null
+
+    /** The camera [api] is for. */
+    private var apiCamera: Int? = null
 
     init {
         connect()
@@ -205,10 +215,14 @@ class CameraController(private val app: Application) {
         session = SupervisorJob()
         busy = false; applying = false; recordPending = false
         val camera = camera
-        leave(next = camera?.id.takeUnless { settings.disconnected })
+        val next = camera?.id.takeUnless { settings.disconnected }
+        // Changes survive a lost connection, but are for one camera.
+        if (next != apiCamera) changes = emptyMap()
+        leave(next)
         state = null; position = null; motors = null; presets = emptyList(); config = null; recorder = null
-        micEnabled = null; motionSensitivity = null; sensor = null; restartNeeded = false; takingSnapshot = false
-        previewUri = null
+        micEnabled = null; motionSensitivity = null; recordOnMotion = null; sensor = null
+        restartNeeded = false; takingSnapshot = false
+        previewUri = null; previewKnown = false
         if (camera == null) {
             api = null
             connection = Connection.NotConfigured
@@ -239,9 +253,6 @@ class CameraController(private val app: Application) {
             }
         }
     }
-
-    /** The camera [api] is for. */
-    private var apiCamera: Int? = null
 
     /** The camera just disconnected from, by id, while its last answers are on their way. */
     var disconnecting by mutableStateOf<Int?>(null); private set
@@ -315,27 +326,36 @@ class CameraController(private val app: Application) {
      */
     private suspend fun load(api: CameraApi) {
         pollError = null
-        config = part("Settings") { api.config() }
-        recorder = part("Recording settings") { api.recorder() }
-        motors = part("Motors") { api.motorParams() }
-        if (motors != null) presets = part("Positions") { api.presets() }.orEmpty()
+        // First what the preview needs.
         state = part("State") { api.state() }
-        // The address as the camera reports it, else put together from prudynt's settings.
-        previewUri = previewStream?.rtspUrl?.let(Uri::parse) ?: config?.let { c ->
-            api.rtspLogin(c)?.let { login ->
-                val host = api.http.host.substringBefore(':')
-                val user = Uri.encode(login.username) + ":" + Uri.encode(login.password)
-                Uri.parse("rtsp://$user@$host:${login.port}/${api.rtspEndpoint(c, previewStream?.id ?: 1)}")
-            }
+        config = part("Settings") { api.config() }
+        previewUri = previewAddress(api)
+        previewKnown = true
+        motors = part("Motors") { api.motorParams() }
+        if (motors != null) {
+            presets = part("Positions") { api.presets() }.orEmpty()
+            poll({ it.position() }) { position = it }
         }
-        if (motors != null) poll({ it.position() }) { position = it }
+        recorder = part("Recording settings") { api.recorder() }
         loadSingleSettings(api)
         sensor = part("Sensor") { api.sensor() }
+    }
+
+    /** The address as raptor reports it, or put together: prudynt names the camera 127.0.0.1 and leaves the login out. */
+    private fun previewAddress(api: CameraApi): Uri? {
+        val reported = previewStream?.rtspUrl?.let(Uri::parse)
+        if (reported != null && reported.host != "127.0.0.1") return reported
+        val config = config ?: return null
+        val login = api.rtspLogin(config) ?: return null
+        val host = api.http.host.substringBefore(':')
+        val user = Uri.encode(login.username) + ":" + Uri.encode(login.password)
+        return Uri.parse("rtsp://$user@$host:${login.port}/${api.rtspEndpoint(config, previewStream?.id ?: 1)}")
     }
 
     private suspend fun loadSingleSettings(api: CameraApi) {
         micEnabled = part("Microphone") { api.setting("audio/mic-enabled", "mic_enabled") as? Boolean }
         if (config?.has("motion") == true) {
+            recordOnMotion = part("Record on motion") { api.recordsOnMotion() }
             motionSensitivity = part("Motion detection") { (api.setting("motion/sensitivity", "sensitivity") as? Number)?.toInt() }
         }
     }
@@ -528,77 +548,92 @@ class CameraController(private val app: Application) {
     }
 
     /**
-     * Sends a settings change, then reads the camera's settings back: the screen shows what the camera
-     * has, never what was only asked for.
+     * Changes a setting on the screen, from [current] to [value]; the camera gets it with [applyChanges].
+     * [path] is the agent's, such as "image/anti-flicker", or one of the below, or a recorder setting after
+     * [RECORDER].
      */
-    private fun apply(what: String, block: suspend (CameraApi) -> Unit) {
+    fun change(path: String, value: Any, current: Any?) {
+        changes = if (value == current) changes - path else changes + (path to value)
+    }
+
+    /** The value of a setting on the screen: the changed one, else what the camera has. */
+    @Suppress("UNCHECKED_CAST")
+    fun <T : Any> chosen(path: String, current: T): T = changes[path] as T? ?: current
+
+    fun discardChanges() {
+        changes = emptyMap()
+    }
+
+    /**
+     * Sends the changes and reads the camera's settings back: the screen then shows what the camera has,
+     * never what was only asked for. What the camera refuses stays a change.
+     */
+    fun applyChanges() {
         val api = api ?: return
-        if (applying) return
+        if (applying || changes.isEmpty()) return
         applying = true
         launchInSession {
             try {
-                block(api)
-            } catch (e: IOException) {
-                fail(what, e)
-                // What failed may still have been half done.
-                try {
-                    config = io { api.config() }
-                    recorder = io { api.recorder() }
-                } catch (_: IOException) {
+                var done = emptySet<String>()
+                var restart = false
+                suspend fun attempt(paths: Set<String>, send: () -> Boolean) = try {
+                    if (io(send)) restart = true
+                    done = done + paths
+                } catch (e: AnswerException) {
+                    val name = paths.first().substringAfterLast('/').replace('-', ' ').replace('_', ' ')
+                    fail(name.replaceFirstChar(Char::uppercase), e)
                 }
+                val (recorder, others) = changes.entries.partition { it.key.startsWith(RECORDER) }
+                // The recorder's settings are saved as a whole.
+                val form = video?.let { JSONObject(it.toString()) }
+                if (recorder.isNotEmpty() && form != null) {
+                    recorder.forEach { (path, value) -> form.put(path.removePrefix(RECORDER), value) }
+                    if (form.optBoolean("autostart")) form.put("channel", MAIN_STREAM)
+                    attempt(recorder.map { it.key }.toSet()) { api.saveRecorder(form); false }
+                }
+                for ((path, value) in others) attempt(setOf(path)) { send(api, path, value) }
+                if (restart) {
+                    // That would end a recording, so it is asked for.
+                    if (state?.recording == true) restartNeeded = true else part("Restart") { api.restartStreamer() }
+                }
+                reload(api)
+                changes = changes - done
+            } catch (e: IOException) {
+                fail("Settings", e)
             } finally {
                 if (this@CameraController.api === api) applying = false
             }
         }
     }
 
-    fun setDayNight(mode: String) = apply("Day/night") {
-        io { it.setDayNight(mode) }
-        config = io { it.config() }
-        state = io { it.state() }
-    }
-
-    /**
-     * Changes one setting through its own endpoint ([path] such as "image/anti-flicker", the value under
-     * [key]), as the web interface does, then reads the settings back. (The agent's PATCH of the whole
-     * config answers "applied" but leaves some of them unchanged.)
-     */
-    fun setSetting(what: String, path: String, key: String, value: Any) = apply(what) {
-        if (io { it.setSetting(path, key, value) }) restartNeeded = true
-        config = io { it.config() }
-    }
-
-    /** Changes [settings] of the main stream, such as "fps". */
-    fun changeMainStream(what: String, vararg settings: Pair<String, Any>) = apply(what) {
-        for ((key, value) in settings) {
-            if (io { it.setSetting("streams/$MAIN_STREAM/$key", key, value) }) restartNeeded = true
-        }
-        config = io { it.config() }
-        state = io { it.state() }
-    }
-
-    /** Whether the camera starts recording by itself, which it then does from the main stream. */
-    fun setRecordOnBoot(on: Boolean) {
-        if (video != null) {
-            changeRecorder { put("autostart", on); if (on) put("channel", MAIN_STREAM) }
-        } else {
-            apply("Start recording on boot") {
-                if (on) io { it.setSetting("storage/channel", "channel", MAIN_STREAM) }
-                io { it.setSetting("storage/autostart", "autostart", on) }
-                config = io { it.config() }
-                state = io { it.state() }
+    /** Sends one change; true if it only takes effect once the streamer is restarted. */
+    private fun send(api: CameraApi, path: String, value: Any): Boolean {
+        val needed = when (path) {
+            DAY_NIGHT -> { api.setDayNight(value as String); false }
+            PRIVACY -> { api.setPrivacy(value as Boolean); false }
+            RECORD_ON_MOTION -> {
+                val mount = recordMount()
+                val folder = recordRoot().removePrefix(mount).trim('/')
+                // raptor names its files like this.
+                val template = video?.optString("filename")?.ifBlank { null } ?: "%Y-%m-%d/%H/%H-%M-%S"
+                api.setRecordOnMotion(value as Boolean, mount, folder, template)
+                false
+            }
+            else -> {
+                if (path == RECORD_ON_BOOT && value == true) api.setSetting("storage/channel", "channel", MAIN_STREAM)
+                api.setSetting(path, path.substringAfterLast('/').replace('-', '_'), value)
             }
         }
+        // prudynt says that nothing needs a restart, but goes on as before with these.
+        val prudynt = config?.optJSONObject("backend")?.optString("name") == "prudynt"
+        return needed || prudynt && listOf("streams/", "audio/", "motion/").any { path.startsWith(it) }
     }
 
-    fun setMicrophone(on: Boolean) = apply("Microphone") {
-        if (io { it.setSetting("audio/mic-enabled", "mic_enabled", on) }) restartNeeded = true
-        loadSingleSettings(it)
-    }
-
-    fun changeMotionSensitivity(value: Int) = apply("Motion detection") {
-        if (io { it.setSetting("motion/sensitivity", "sensitivity", value) }) restartNeeded = true
-        loadSingleSettings(it)
+    private suspend fun reload(api: CameraApi) {
+        config = part("Settings") { api.config() } ?: config
+        recorder = part("Recording settings") { api.recorder() }
+        state = part("State") { api.state() } ?: state
+        loadSingleSettings(api)
     }
 
     fun postponeRestart() {
@@ -606,27 +641,19 @@ class CameraController(private val app: Application) {
     }
 
     fun restartStreamer() {
+        val api = api ?: return
         restartNeeded = false
-        apply("Restart") {
-            io { it.restartStreamer() }
-            config = io { it.config() }
-            state = io { it.state() }
-        }
-    }
-
-    fun setPrivacy(enabled: Boolean) = apply("Privacy screen") {
-        io { it.setPrivacy(enabled) }
-        config = io { it.config() }
-        state = io { it.state() }
-    }
-
-    /** Changes recorder settings: [change] edits a copy of the current ones, which are then saved whole. */
-    fun changeRecorder(change: JSONObject.() -> Unit) {
-        val current = video ?: return
-        val changed = JSONObject(current.toString()).apply(change)
-        apply("Recording settings") {
-            io { it.saveRecorder(changed) }
-            recorder = io { it.recorder() }
+        if (applying) return
+        applying = true
+        launchInSession {
+            try {
+                part("Restart") { api.restartStreamer() }
+                reload(api)
+            } catch (e: IOException) {
+                fail("Restart", e)
+            } finally {
+                if (this@CameraController.api === api) applying = false
+            }
         }
     }
 
@@ -796,6 +823,14 @@ class CameraController(private val app: Application) {
     companion object {
         /** The stream that is recorded; the preview shows a smaller one. */
         const val MAIN_STREAM = 0
+
+        /** Paths for [change] that are not the agent's. */
+        const val DAY_NIGHT = "day/night"
+        const val PRIVACY = "privacy screen"
+        const val RECORD_ON_MOTION = "motion/record on motion"
+        const val RECORDER = "recorder/"
+
+        const val RECORD_ON_BOOT = "storage/autostart"
         private const val STATE_INTERVAL_MS = 5_000L
         private const val LEAVE_MS = 5_000L
         private const val LEASE_MS = 2_000

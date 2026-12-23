@@ -13,6 +13,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -28,6 +29,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.rtsp.RtspMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -38,17 +40,29 @@ import kotlinx.coroutines.delay
 /** As much video as evens out how irregularly it arrives. */
 private const val LIVE_BUFFER_MS = 150
 
-/** The camera's substream over RTSP, with as little buffering as plays smoothly. */
+/** After this long without new pictures, the stream is asked for again: a streamer that ends may leave it silent. */
+private const val STALLED_MS = 6_000
+
+/** Failed attempts in a row after which the preview says so; the first may meet a streamer that is starting. */
+private const val PATIENCE = 3
+
+/**
+ * The camera's substream over RTSP, with as little buffering as plays smoothly. A spinner turns until there
+ * is a picture, if one is [expected]: also before the [uri] is known.
+ */
 @OptIn(UnstableApi::class)
 @Composable
-fun LivePreview(uri: Uri?, sound: Boolean, modifier: Modifier = Modifier) {
+fun LivePreview(uri: Uri?, expected: Boolean, sound: Boolean, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    var playing by remember(uri) { mutableStateOf(false) }
     var error by remember(uri) { mutableStateOf<String?>(null) }
-    val player = remember(uri, sound) {
+    var failures by remember(uri) { mutableIntStateOf(0) }
+    // A phone's own decoder may not start, for which there is the fallback, or fail later on.
+    var decoderFailed by remember { mutableStateOf(false) }
+    val player = remember(uri, sound, decoderFailed) {
         uri ?: return@remember null
-        // Decoder fallback: if a phone's (or the emulator's) H.264 decoder fails, try the next one.
-        ExoPlayer.Builder(context, LiveRenderersFactory(context).setEnableDecoderFallback(true))
+        val renderers = LiveRenderersFactory(context).setEnableDecoderFallback(true)
+        if (decoderFailed) renderers.setMediaCodecSelector(MediaCodecSelector.PREFER_SOFTWARE)
+        ExoPlayer.Builder(context, renderers)
             .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(300, 1000, 100, 100).build())
             .build().apply {
                 // Muted, the sound is not even fetched.
@@ -65,18 +79,29 @@ fun LivePreview(uri: Uri?, sound: Boolean, modifier: Modifier = Modifier) {
                 } catch (e: RuntimeException) {
                     AppLog.warn("Preview", e)
                     error = "bad address"
+                    failures = PATIENCE
                 }
             }
     }
+    var playing by remember(player) { mutableStateOf(false) }
+    var picture by remember(player) { mutableStateOf(false) }
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 playing = isPlaying
-                if (isPlaying) error = null
+            }
+
+            override fun onRenderedFirstFrame() {
+                picture = true
+                error = null
+                failures = 0
             }
 
             override fun onPlayerError(e: PlaybackException) {
+                picture = false
                 error = e.errorCodeName
+                failures++
+                if (e.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED) decoderFailed = true
                 AppLog.warn("Preview", e, trace = false)
             }
         }
@@ -91,7 +116,16 @@ fun LivePreview(uri: Uri?, sound: Boolean, modifier: Modifier = Modifier) {
         // Sound would betray small corrections, so it is left alone until it is clearly late.
         val tolerated = if (sound) 250 else 0
         var catchingUp = false
+        var waited = 0
         while (player != null) {
+            // After an error it is up to the retry below.
+            val waiting = player.playbackState == Player.STATE_BUFFERING || player.playbackState == Player.STATE_ENDED
+            waited = if (waiting) waited + 100 else 0
+            if (waited >= STALLED_MS) {
+                waited = 0
+                player.stop()
+                player.prepare()
+            }
             val late = player.totalBufferedDuration - LIVE_BUFFER_MS
             catchingUp = late > if (catchingUp) 0 else tolerated
             player.setPlaybackSpeed(if (catchingUp) (1 + late / 250f).coerceAtMost(4f) else 1f)
@@ -99,8 +133,8 @@ fun LivePreview(uri: Uri?, sound: Boolean, modifier: Modifier = Modifier) {
         }
     }
     // The stream drops when the camera restarts its streamer; keep trying.
-    LaunchedEffect(error) {
-        if (error != null) {
+    LaunchedEffect(failures, player) {
+        if (failures > 0) {
             delay(3000)
             player?.prepare()
         }
@@ -120,9 +154,10 @@ fun LivePreview(uri: Uri?, sound: Boolean, modifier: Modifier = Modifier) {
             )
         }
         when {
-            uri == null -> Unit
-            error != null -> Icon(Icons.Default.Warning, contentDescription = "No picture: $error", tint = Color.Gray)
-            !playing -> CircularProgressIndicator(color = Color.White)
+            !expected -> Unit
+            uri != null && (failures >= PATIENCE || player == null) ->
+                Icon(Icons.Default.Warning, contentDescription = "No picture: $error", tint = Color.Gray)
+            !playing || !picture -> CircularProgressIndicator(color = Color.White)
         }
     }
 }

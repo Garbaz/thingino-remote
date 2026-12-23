@@ -4,6 +4,11 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,6 +43,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -80,6 +86,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
@@ -104,7 +111,9 @@ import io.github.garbaz.thinginoremote.REPOSITORY
 import io.github.garbaz.thinginoremote.SavedCamera
 import io.github.garbaz.thinginoremote.issueUrl
 import io.github.garbaz.thinginoremote.objects
+import io.github.garbaz.thinginoremote.optStringOrNull
 import java.math.BigDecimal
+import java.math.RoundingMode
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -127,23 +136,24 @@ fun SettingsScreen(vm: CameraController, onBack: () -> Unit) {
         SubPage.Log -> return LogScreen(onBack = { sub = null })
     }
     if (vm.restartNeeded) RestartDialog(vm)
-    Page("Settings", onBack, loading = vm.applying, snackbar = rememberMessages(vm)) { padding ->
-        Column(Modifier.padding(padding).verticalScroll(scroll).padding(bottom = 32.dp)) {
+    var leaving by remember { mutableStateOf(false) }
+    if (leaving) UnappliedDialog(vm, onDismiss = { leaving = false }, onLeave = onBack)
+    val connected = vm.connection is Connection.Connected
+    Page(
+        "Settings",
+        onBack = { if (connected && vm.changes.isNotEmpty() && !vm.applying) leaving = true else onBack() },
+        loading = vm.applying,
+        snackbar = rememberMessages(vm),
+        floatingButton = { if (connected) ApplyButton(vm) },
+    ) { padding ->
+        // The end can be scrolled out from under the floating button.
+        Column(Modifier.padding(padding).verticalScroll(scroll).padding(bottom = 88.dp)) {
             CamerasSection(vm)
-            if (vm.connection is Connection.Connected) {
-                // While a change is applied, the controls wait for the camera's answer.
+            if (connected) {
+                // While the changes are applied, the controls wait for the camera's answer.
                 CompositionLocalProvider(LocalEnabled provides !vm.applying) {
-                    val video = vm.recorder?.optJSONObject("video")
-                    val storage = vm.config?.optJSONObject("storage")
-                    when {
-                        video != null -> RecordingSection(vm, video)
-                        storage != null -> StorageSection(vm, storage)
-                    }
-                    vm.micEnabled?.let { MicrophoneSection(vm, it) }
-                    vm.config?.let { config ->
-                        config.optJSONObject("motion")?.let { MotionSection(vm, config, it) }
-                        ImageSection(vm, config)
-                    }
+                    RecordingSection(vm)
+                    vm.config?.let { ImageSection(vm, it) }
                 }
                 vm.motors?.let { PanTiltSection(vm, it) }
             }
@@ -320,114 +330,142 @@ private fun CameraDialog(vm: CameraController, camera: SavedCamera?, onDismiss: 
     )
 }
 
-/** The camera's video recorder, in the terms of its web interface. */
+/** Sends the changed settings to the camera; there only while some are. */
 @Composable
-private fun RecordingSection(vm: CameraController, video: JSONObject) {
-    Section("Recording")
-    QualitySettings(vm)
-    val mount = video.optString("mount")
-    val mounts = vm.recorder?.optJSONArray("mounts")?.let { a -> List(a.length()) { a.optString(it) } }.orEmpty()
-    Setting("Storage mount", "Where the camera writes its recordings.") {
-        ValueMenu(
-            options = mounts.filter { it.isNotEmpty() },
-            selected = mount,
-            text = { it.ifEmpty { "Select a mount" } },
-        ) { vm.changeRecorder { put("mount", it) } }
-    }
-    ClipDuration(video.optInt("duration", 60)) { vm.changeRecorder { put("duration", it) } }
-    RecordOnBoot(video.optBoolean("autostart")) { vm.setRecordOnBoot(it) }
-    Toggle("Storage manager", "Deletes the oldest recordings so the storage never runs full.", video.optBoolean("cleanup_enabled")) {
-        vm.changeRecorder { put("cleanup_enabled", it) }
-    }
-    if (video.optBoolean("cleanup_enabled")) {
-        NumberRow(
-            "Storage limit",
-            "Above this, the oldest recordings are deleted.",
-            video.optInt("limit", 15), "GB", 1..1024,
-        ) { vm.changeRecorder { put("limit", it) } }
-        NumberRow(
-            "Minimum free space",
-            "Below this much free space, the oldest recordings are deleted.",
-            video.optInt("min_free_mb", 500), "MB", 50..102400,
-        ) { vm.changeRecorder { put("min_free_mb", it) } }
-        NumberRow(
-            "Storage check interval",
-            "How often the storage manager checks the two limits above.",
-            video.optInt("check_interval", 60), "s", 10..3600,
-        ) { vm.changeRecorder { put("check_interval", it) } }
-    }
-}
-
-/** Recording as the agent has it where prudynt's recorder page is missing (raptor). */
-@Composable
-private fun StorageSection(vm: CameraController, storage: JSONObject) {
-    Section("Recording")
-    QualitySettings(vm)
-    if (storage.has("duration")) ClipDuration(storage.optInt("duration", 60)) {
-        vm.setSetting("Clip duration", "storage/duration", "duration", it)
-    }
-    if (storage.has("autostart")) RecordOnBoot(storage.optBoolean("autostart")) { vm.setRecordOnBoot(it) }
-}
-
-@Composable
-private fun ClipDuration(duration: Int, onChange: (Int) -> Unit) {
-    Setting("Clip duration", "A recording continues in a new file after this long.") {
-        ValueMenu(
-            options = (listOf(1, 2, 5, 10, 15, 30, 60).map { it * 60 } + duration).distinct().sorted(),
-            selected = duration,
-            text = { s -> if (s % 60 == 0) "${s / 60} min" else "$s s" },
-            onSelect = onChange,
+private fun ApplyButton(vm: CameraController) {
+    AnimatedVisibility(vm.changes.isNotEmpty(), enter = scaleIn() + fadeIn(), exit = scaleOut() + fadeOut()) {
+        ExtendedFloatingActionButton(
+            onClick = vm::applyChanges,
+            // The icon speaks for the button; Material leaves its text out for screen readers.
+            icon = {
+                if (vm.applying) {
+                    CircularProgressIndicator(
+                        Modifier.size(24.dp).semantics { contentDescription = "Applying" },
+                        color = LocalContentColor.current,
+                        strokeWidth = 2.dp,
+                    )
+                } else {
+                    Icon(Icons.Default.Check, contentDescription = "Apply")
+                }
+            },
+            text = { Text("Apply", maxLines = 1) },
         )
     }
 }
 
 @Composable
-private fun RecordOnBoot(on: Boolean, onChange: (Boolean) -> Unit) =
-    Toggle("Start recording on boot", "Also after a power cut.", on, onChange)
-
-@Composable
-private fun MicrophoneSection(vm: CameraController, on: Boolean) {
-    Section("Sound")
-    Toggle("Microphone", "Off, neither the recordings nor the preview have sound.", on) { vm.setMicrophone(it) }
+private fun UnappliedDialog(vm: CameraController, onDismiss: () -> Unit, onLeave: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Apply the changes?") },
+        confirmButton = { TextButton(onClick = { vm.applyChanges(); onDismiss(); onLeave() }) { Text("Apply") } },
+        dismissButton = { TextButton(onClick = { vm.discardChanges(); onDismiss(); onLeave() }) { Text("Discard") } },
+    )
 }
 
+/** What the camera records, when, and what becomes of it. */
 @Composable
-private fun MotionSection(vm: CameraController, config: JSONObject, motion: JSONObject) {
-    Section("Motion detection")
+private fun RecordingSection(vm: CameraController) {
+    // prudynt has a page of its own for the recorder; raptor has fewer settings, among the agent's.
+    val video = vm.recorder?.optJSONObject("video")
+    val storage = vm.config?.optJSONObject("storage")
+    val recorder = video ?: storage ?: return
+    val prefix = if (video != null) CameraController.RECORDER else "storage/"
+    Section("Recording")
+    QualitySettings(vm)
+    vm.micEnabled?.let {
+        Toggle(vm, "Microphone", "Turn it off for recordings without sound. The live view is then silent as well.", "audio/mic-enabled", it)
+    }
+    if (recorder.has("autostart")) Toggle(
+        vm, "Start recording on boot",
+        "The camera starts recording by itself whenever it is switched on, also after a power cut.",
+        "${prefix}autostart", recorder.optBoolean("autostart"),
+    )
+    vm.recordOnMotion?.let { current ->
+        Toggle(
+            vm, "Record on motion",
+            "When something moves in the picture, the camera saves a short clip with the other recordings. While it is recording anyway, it saves no extra clips.",
+            CameraController.RECORD_ON_MOTION, current,
+        )
+        if (vm.chosen(CameraController.RECORD_ON_MOTION, current)) MotionSensitivity(vm)
+    }
+    if (recorder.has("duration")) {
+        val current = recorder.optInt("duration", 60)
+        Setting("Clip duration", "Long recordings are split into files of this length.") {
+            ValueMenu(
+                options = (listOf(1, 2, 5, 10, 15, 30, 60).map { it * 60 } + current).distinct().sorted(),
+                selected = vm.chosen("${prefix}duration", current),
+                text = { if (it % 60 == 0) "${it / 60} min" else "$it s" },
+            ) { vm.change("${prefix}duration", it, current) }
+        }
+    }
+    if (video != null) StorageSettings(vm, video)
+}
+
+/** Where prudynt's recorder saves, and its storage manager. */
+@Composable
+private fun StorageSettings(vm: CameraController, video: JSONObject) {
+    val mount = video.optString("mount")
+    val mounts = vm.recorder?.optJSONArray("mounts")?.let { a -> List(a.length()) { a.optString(it) } }.orEmpty()
+    Setting("Save to", "The SD card or network folder that the camera saves recordings to.") {
+        ValueMenu(
+            options = mounts.filter { it.isNotEmpty() },
+            selected = vm.chosen(CameraController.RECORDER + "mount", mount),
+            text = { it.ifEmpty { "Select" } },
+        ) { vm.change(CameraController.RECORDER + "mount", it, mount) }
+    }
+    val manager = CameraController.RECORDER + "cleanup_enabled"
+    val managed = video.optBoolean("cleanup_enabled")
     Toggle(
-        "Detect motion",
-        "What the camera does then, such as sending a message, is set in its web interface.",
-        motion.optBoolean("enabled"),
-    ) { vm.setSetting("Motion detection", "motion/enabled", "enabled", it) }
+        vm, "Delete oldest recordings",
+        "Makes room when the storage fills up, so that the camera can go on recording. When it does so is set below.",
+        manager, managed,
+    )
+    if (!vm.chosen(manager, managed)) return
+    NumberRow(
+        vm, "Space for recordings", "When the recordings take more than this, the oldest are deleted.",
+        CameraController.RECORDER + "limit", video.optInt("limit", 15), "GB", 1..1024,
+    )
+    NumberRow(
+        vm, "Keep free", "When less than this is free on the storage, the oldest recordings are deleted.",
+        CameraController.RECORDER + "min_free_mb", video.optInt("min_free_mb", 500), "MB", 50..102400,
+    )
+    NumberRow(
+        vm, "Check every", "How often the camera checks the two limits above. A small card fills up fast and needs it more often.",
+        CameraController.RECORDER + "check_interval", video.optInt("check_interval", 60), "s", 10..3600,
+    )
+}
+
+/** How little movement is enough to record. */
+@Composable
+private fun MotionSensitivity(vm: CameraController) {
     // The ranges of the two streamers; raptor reports nothing while its default, 3, is in use.
-    val raptor = config.optJSONObject("backend")?.optString("name") == "raptor"
-    val sensitivity = vm.motionSensitivity ?: if (raptor) 3 else return
-    val enabled = LocalEnabled.current
+    val raptor = vm.config?.optJSONObject("backend")?.optString("name") == "raptor"
+    val current = vm.motionSensitivity ?: if (raptor) 3 else return
+    val path = "motion/sensitivity"
+    val chosen = vm.chosen(path, current)
     val range = if (raptor) 0..4 else 1..8
     val slider = remember(range) {
-        SliderState(sensitivity.toFloat(), steps = range.last - range.first - 1, trackRange = range.first.toFloat()..range.last.toFloat())
+        SliderState(chosen.toFloat(), steps = range.last - range.first - 1, trackRange = range.first.toFloat()..range.last.toFloat())
     }
-    LaunchedEffect(enabled, sensitivity) { if (enabled) slider.value = sensitivity.toFloat() }
-    Setting("Sensitivity", below = {
+    LaunchedEffect(chosen) { slider.value = chosen.toFloat() }
+    Setting("Motion sensitivity", "Further right, smaller movements are enough. Lower it if the camera records for no reason.", below = {
         Slider(
             slider, { slider.value = it },
-            enabled = enabled,
-            onValueChangeFinished = {
-                val value = slider.value.roundToInt()
-                if (value != sensitivity) vm.changeMotionSensitivity(value)
-            },
+            enabled = LocalEnabled.current,
+            onValueChangeFinished = { vm.change(path, slider.value.roundToInt(), current) },
         )
     })
 }
 
-/** Some settings only take effect once the camera's streamer starts anew. */
+/** Some settings only take effect once the camera's streamer starts anew, which ends a recording. */
 @Composable
 private fun RestartDialog(vm: CameraController) {
     AlertDialog(
         onDismissRequest = vm::postponeRestart,
-        title = { Text("Restart the streamer?") },
-        text = { Text("The change takes effect once the camera's streamer restarts. Preview and recording stop meanwhile.") },
-        confirmButton = { TextButton(onClick = vm::restartStreamer) { Text("Restart") } },
+        title = { Text("Stop the recording?") },
+        text = { Text("Some of the changes only take effect once the camera's streamer restarts, which ends the running recording.") },
+        confirmButton = { TextButton(onClick = vm::restartStreamer) { Text("Stop and restart") } },
         dismissButton = { TextButton(onClick = vm::postponeRestart) { Text("Later") } },
     )
 }
@@ -437,90 +475,114 @@ private fun RestartDialog(vm: CameraController) {
 private fun QualitySettings(vm: CameraController) {
     val stream = vm.config?.optJSONArray("streams").objects().firstOrNull { it.optInt("id") == CameraController.MAIN_STREAM } ?: return
     val sensor = vm.sensor
+    val raptor = vm.config?.optJSONObject("backend")?.optString("name") == "raptor"
+    val path = "streams/${CameraController.MAIN_STREAM}/"
     // A file has one format from start to end.
-    CompositionLocalProvider(LocalEnabled provides (LocalEnabled.current && vm.state?.recording != true)) {
+    val recording = vm.state?.recording == true
+    fun info(text: String) = if (recording) "$text\n\nStop the recording to change this." else text
+    CompositionLocalProvider(LocalEnabled provides (LocalEnabled.current && !recording)) {
         val size = stream.optInt("width") to stream.optInt("height")
-        if (sensor != null && size.first > 0) Setting("Resolution", RECORDING_INFO) {
-            ValueMenu(
-                options = (sensor.sizes + size).distinct().sortedByDescending { it.second },
-                selected = size,
-                text = { (width, height) -> "$width × $height" },
-            ) { (width, height) -> vm.changeMainStream("Resolution", "width" to width, "height" to height) }
+        if (sensor != null && size.first > 0) {
+            Setting("Resolution", info("The size of recordings and snapshots. Larger shows more detail, but needs a higher bitrate to look good. The live view keeps its own size.")) {
+                ValueMenu(
+                    options = (sensor.sizes + size).distinct().sortedByDescending { it.second },
+                    selected = vm.chosen(path + "width", size.first) to vm.chosen(path + "height", size.second),
+                    text = { (width, height) -> "$width × $height" },
+                ) { (width, height) ->
+                    vm.change(path + "width", width, size.first)
+                    vm.change(path + "height", height, size.second)
+                }
+            }
         }
         val fps = stream.optInt("fps")
-        if (fps > 0) Setting("Frame rate") {
+        if (fps > 0) Setting("Frame rate", info("Pictures per second. More make movement smoother; fewer leave more of the bitrate for each picture.")) {
             val most = sensor?.fps ?: 30
             ValueMenu(
                 options = (listOf(5, 10, 15, 20, 25, 30, 60).filter { it <= most } + fps).distinct().sorted(),
-                selected = fps,
+                selected = vm.chosen(path + "fps", fps),
                 text = { "$it fps" },
-            ) { vm.changeMainStream("Frame rate", "fps" to it) }
+            ) { vm.change(path + "fps", it, fps) }
         }
-        val bitrate = stream.optInt("bitrate")
-        if (bitrate > 0) Setting("Bitrate", "Higher looks better and fills the storage faster: 1 Mbit/s takes about 0.45 GB per hour.") {
-            // raptor counts in bit/s, prudynt in kbit/s.
-            val unit = if (bitrate >= 100_000) 1_000 else 1
-            ValueMenu(
-                options = (listOf(500, 1000, 2000, 3000, 4000, 6000, 8000).map { it * unit } + bitrate).distinct().sorted(),
-                selected = bitrate,
-                text = { "${BigDecimal(it / unit).movePointLeft(3).stripTrailingZeros().toPlainString()} Mbit/s" },
-            ) { vm.changeMainStream("Bitrate", "bitrate" to it) }
+        val bitrate = stream.optInt("bitrate", -1)
+        if (bitrate >= 0) {
+            // raptor counts in bit/s, prudynt in kbit/s, with 0 for its own choice.
+            val unit = if (raptor) 1_000 else 1
+            val chosen = vm.chosen(path + "bitrate", bitrate)
+            fun number(kbit: Int, digits: Int = 3) = BigDecimal(kbit).movePointLeft(3)
+                .setScale(digits, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
+            val size1h = if (chosen == 0) "" else " At ${number(chosen / unit)} Mbit/s, one hour takes about ${number(chosen / unit * 9 / 20, 1)} GB."
+            Setting("Bitrate", info("Higher gives a clearer picture and larger files.$size1h")) {
+                ValueMenu(
+                    options = (listOfNotNull(0.takeIf { !raptor }) + listOf(500, 1000, 2000, 3000, 4000, 6000, 8000).map { it * unit } + bitrate)
+                        .distinct().sorted(),
+                    selected = chosen,
+                    text = { if (it == 0) "Auto" else "${number(it / unit)} Mbit/s" },
+                ) { vm.change(path + "bitrate", it, bitrate) }
+            }
         }
         val format = stream.optString("format")
         // The older chips only encode H.264.
         val model = (vm.connection as? Connection.Connected)?.device?.model.orEmpty()
         val formats = if (Regex("_t(10|20|21|23)").containsMatchIn(model)) listOf("H264") else listOf("H264", "H265")
-        if (format.isNotEmpty()) Setting("Encoding", "H.265 looks better at the same bitrate, but not every program plays it.") {
-            ValueMenu(
-                options = (formats + format).distinct(),
-                selected = format,
-                text = { it.replace("H26", "H.26") },
-            ) { vm.changeMainStream("Encoding", "format" to it) }
+        if (format.isNotEmpty()) {
+            Setting("Encoding", info("H.265 gives a clearer picture at the same file size. Choose H.264 if a program or device cannot play the recordings.")) {
+                ValueMenu(
+                    options = (formats + format).distinct(),
+                    selected = vm.chosen(path + "format", format),
+                    text = { it.replace("H26", "H.26") },
+                ) { vm.change(path + "format", it, format) }
+            }
         }
     }
 }
-
-private const val RECORDING_INFO = "This and the next three are for recordings and snapshots, not the preview. They cannot be changed while recording."
 
 @Composable
 private fun ImageSection(vm: CameraController, config: JSONObject) {
     Section("Image")
     // Cameras differ: what one does not report, it does not have.
-    val force = config.optJSONObject("daynight")?.let { if (it.isNull("force_mode")) null else it.optString("force_mode") }
-    if (config.has("daynight")) Setting("Day/night", "Auto switches to infrared night vision when it gets dark.", below = {
-        Choice(
-            options = listOf("auto", "day", "night"),
-            selected = force ?: "auto",
-            label = { it.replaceFirstChar(Char::uppercase) },
-        ) { vm.setDayNight(it) }
-    })
-    val privacy = config.optJSONObject("privacy")?.optBoolean("enabled") ?: false
-    if (config.has("privacy")) Toggle("Privacy screen", "Blanks the picture and the recordings until switched off.", privacy) {
-        vm.setPrivacy(it)
+    if (config.has("daynight")) {
+        val mode = config.optJSONObject("daynight")?.optStringOrNull("force_mode") ?: "auto"
+        Setting(
+            "Day/night",
+            "Night uses infrared light to see in the dark, usually without colours. Auto switches when it gets dark or light.",
+            below = {
+                Choice(
+                    options = listOf("auto", "day", "night"),
+                    selected = vm.chosen(CameraController.DAY_NIGHT, mode),
+                    label = { it.replaceFirstChar(Char::uppercase) },
+                ) { vm.change(CameraController.DAY_NIGHT, it, mode) }
+            },
+        )
     }
+    if (config.has("privacy")) Toggle(
+        vm, "Privacy screen", "Covers the picture, in the live view and in recordings, until you turn it off again.",
+        CameraController.PRIVACY, config.optJSONObject("privacy")?.optBoolean("enabled") ?: false,
+    )
     val image = config.optJSONObject("image") ?: return
-    fun patch(key: String, value: Any) = vm.setSetting("Image", "image/" + key.replace('_', '-'), key, value)
     for ((key, label) in listOf(
         "brightness" to "Brightness",
         "contrast" to "Contrast",
         "saturation" to "Saturation",
         "sharpness" to "Sharpness",
     )) {
-        if (image.has(key)) Level(label, image.optInt(key, 128)) { patch(key, it) }
+        if (image.has(key)) Level(vm, label, "image/$key", image.optInt(key, 128))
     }
-    if (image.has("hflip")) Toggle("Flip horizontally", null, image.optBoolean("hflip")) { patch("hflip", it) }
-    if (image.has("vflip")) Toggle("Flip vertically", null, image.optBoolean("vflip")) { patch("vflip", it) }
-    if (image.has("anti_flicker")) Setting(
-        "Anti-flicker",
-        "Set it to the frequency of your mains power, so lamps on it don't flicker in the picture.",
-        below = {
-            Choice(
-                options = listOf(0, 1, 2),
-                selected = image.optInt("anti_flicker"),
-                label = { listOf("Off", "50 Hz", "60 Hz")[it] },
-            ) { patch("anti_flicker", it) }
-        },
-    )
+    if (image.has("hflip")) Toggle(vm, "Flip horizontally", null, "image/hflip", image.optBoolean("hflip"))
+    if (image.has("vflip")) Toggle(vm, "Flip vertically", "For a camera that hangs upside down, turn on both flips.", "image/vflip", image.optBoolean("vflip"))
+    if (image.has("anti_flicker")) {
+        val current = image.optInt("anti_flicker")
+        Setting(
+            "Anti-flicker",
+            "If lamps flicker in the picture, choose the frequency of your mains power: 60 Hz in North America, 50 Hz in most other places.",
+            below = {
+                Choice(
+                    options = listOf(0, 1, 2),
+                    selected = vm.chosen("image/anti-flicker", current),
+                    label = { listOf("Off", "50 Hz", "60 Hz").getOrElse(it) { _ -> "$it" } },
+                ) { vm.change("image/anti-flicker", it, current) }
+            },
+        )
+    }
 }
 
 @Composable
@@ -528,12 +590,10 @@ private fun PanTiltSection(vm: CameraController, motors: MotorParams) {
     Section("Pan and tilt")
     Setting(
         "Preview controls",
-        "Arrows move the camera in steps. Aim: draw an arrow on the picture; when the finger lifts, the camera " +
-            "moves by it, so that what is at its tip comes to where it began. Joystick turns the camera for as " +
-            "long as a finger drags, faster the longer the arrow. " +
-            "Joystick needs the continuous moves of Thingino's motor daemon v2, " +
-            "which only firmware with kernel 7 has (the experimental camera profiles with _k7 in their name); " +
-            "with kernel 3.10 or 4.4, Thingino has the older daemon.",
+        "Arrows: tap an arrow to move one step, hold it to keep moving.\n\n" +
+            "Aim: draw an arrow on the picture. When you let go, the camera turns until what is at the arrow's tip is where the arrow began.\n\n" +
+            "Joystick: drag and hold; the camera turns that way until you let go, faster the further you drag." +
+            if (motors.continuous) "" else " This camera's firmware cannot do that: it takes Thingino with kernel 7.",
         below = {
             Choice(
                 PanControl.entries, vm.panControlNow ?: PanControl.Aim, { it.name },
@@ -569,63 +629,65 @@ private fun Headline(label: String, info: String?) {
 /** Whether the settings' controls take input: not while a change waits for the camera. */
 private val LocalEnabled = compositionLocalOf { true }
 
+/** A setting that is on or off; [path] and [current] as in [CameraController.change]. */
 @Composable
-private fun Toggle(label: String, info: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun Toggle(vm: CameraController, label: String, info: String?, path: String, current: Boolean) {
     // Only the switch toggles, not the whole row.
-    Setting(label, info) { Switch(checked, onCheckedChange = onChange, enabled = LocalEnabled.current) }
+    Setting(label, info) {
+        Switch(vm.chosen(path, current), onCheckedChange = { vm.change(path, it, current) }, enabled = LocalEnabled.current)
+    }
 }
 
-/**
- * 0–255, the camera's neutral value is 128, which Reset returns to. Sent when the slider is let go; the slider stays where it
- * was let go until the camera's value replaces it.
- */
+/** 0–255; the camera's neutral value is 128, which Reset returns to. */
 @Composable
-private fun Level(label: String, value: Int, onChange: (Int) -> Unit) {
+private fun Level(vm: CameraController, label: String, path: String, current: Int) {
     val enabled = LocalEnabled.current
-    val slider = remember { SliderState(value.toFloat().coerceIn(0f, 255f), trackRange = 0f..255f) }
-    // Once the camera has answered, the slider shows its value.
-    LaunchedEffect(enabled, value) { if (enabled) slider.value = value.toFloat().coerceIn(0f, 255f) }
+    val chosen = vm.chosen(path, current)
+    val slider = remember { SliderState(chosen.toFloat().coerceIn(0f, 255f), trackRange = 0f..255f) }
+    LaunchedEffect(chosen) { slider.value = chosen.toFloat().coerceIn(0f, 255f) }
     Setting(
         label,
         below = {
             Slider(
                 slider, { slider.value = it },
                 enabled = enabled,
-                onValueChangeFinished = { onChange(slider.value.roundToInt()) },
+                onValueChangeFinished = { vm.change(path, slider.value.roundToInt(), current) },
             )
         },
     ) {
         // Always there, so the slider keeps its length; only needed away from neutral.
         TextButton(
-            onClick = { slider.value = 128f; onChange(128) },
+            onClick = { slider.value = 128f; vm.change(path, 128, current) },
             enabled = enabled && slider.value.roundToInt() != 128,
         ) { Text("Reset") }
     }
 }
 
-/** A whole number within [range] with its [unit], sent on Done or when the field loses focus. */
+/** A whole number within [range] with its [unit]; what is typed counts at once if it is one. */
 @Composable
-private fun NumberRow(label: String, info: String, value: Int, unit: String, range: IntRange, onChange: (Int) -> Unit) {
-    val enabled = LocalEnabled.current
-    var text by remember { mutableStateOf(value.toString()) }
-    // Once the camera has answered, the field shows its value.
-    LaunchedEffect(enabled, value) { if (enabled) text = value.toString() }
-    val parsed = text.toIntOrNull()?.takeIf { it in range }
+private fun NumberRow(
+    vm: CameraController, label: String, info: String, path: String, current: Int, unit: String, range: IntRange,
+) {
+    val chosen = vm.chosen(path, current)
+    var text by remember { mutableStateOf(chosen.toString()) }
+    fun number() = text.toIntOrNull()?.takeIf { it in range }
+    LaunchedEffect(chosen) { if (number() != chosen) text = chosen.toString() }
     val focus = LocalFocusManager.current
     Setting(label, info) {
         OutlinedTextField(
-            text, { text = it.filter(Char::isDigit).take(6) },
-            enabled = enabled,
+            text,
+            {
+                text = it.filter(Char::isDigit).take(6)
+                number()?.let { n -> vm.change(path, n, current) }
+            },
+            enabled = LocalEnabled.current,
             singleLine = true,
-            isError = parsed == null,
+            isError = number() == null,
             suffix = { Text(unit) },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
-            modifier = Modifier.width(128.dp).onFocusChanged {
-                if (!it.isFocused) {
-                    if (parsed != null && parsed != value) onChange(parsed) else text = value.toString()
-                }
-            },
+            // What is no valid number gives way to the last one that was.
+            modifier = Modifier.width(128.dp).onFocusChanged { if (!it.isFocused) text = chosen.toString() },
         )
     }
 }

@@ -44,7 +44,12 @@ class CameraControllerTest {
             while (!server.isClosed) {
                 val socket = runCatching { server.accept() }.getOrNull() ?: break
                 socket.use {
-                    val request = URLDecoder.decode(Http.readLine(it.getInputStream()).orEmpty(), "UTF-8")
+                    val input = it.getInputStream()
+                    val request = URLDecoder.decode(Http.readLine(input).orEmpty(), "UTF-8")
+                    // All of it, or closing the connection resets it.
+                    val headers = generateSequence { Http.readLine(input)?.ifEmpty { null } }.toList()
+                    val length = headers.firstOrNull { h -> h.startsWith("Content-Length: ") }?.substringAfter(": ")?.toInt()
+                    input.readNBytes(length ?: 0)
                     val ignored = runCatching { it.getOutputStream().write("HTTP/1.0 200 OK\r\n\r\n${answer(request)}".toByteArray()) }
                 }
             }
@@ -101,7 +106,8 @@ class CameraControllerTest {
             controller.setUiVisible(true)
             controller.goToPreset(Preset(1, "p", 0, 0))
             controller.toggleRecording()
-            controller.setPrivacy(true)
+            controller.change(CameraController.PRIVACY, true, false)
+            controller.applyChanges()
             until("commands") { !controller.busy && !controller.recordPending && !controller.applying }
             controller.setUiVisible(false)
             // The last resort, for what the code did not foresee.
@@ -139,8 +145,15 @@ class CameraControllerTest {
     @Test
     fun disconnectingLastsUntilTheCameraAnswered() {
         val answer = CountDownLatch(1)
-        controller.saveCamera(null, camera { if ("/state" in it) answer.await(); normal(it) }, "key")
-        until("presets") { controller.presets.isNotEmpty() }
+        val asked = CountDownLatch(1)
+        controller.saveCamera(null, camera {
+            if ("tool-record" in it) {
+                asked.countDown()
+                answer.await()
+            }
+            normal(it)
+        }, "key")
+        until("the request") { asked.count == 0L }
         controller.disconnect()
         assertEquals(Connection.Disconnected, controller.connection)
         assertEquals(controller.camera?.id, controller.disconnecting)
@@ -174,19 +187,60 @@ class CameraControllerTest {
     }
 
     @Test
-    fun settingsTheConfigLeavesOutAreReadAndChanged() {
+    fun changesWaitUntilTheyAreApplied() {
+        val sent = java.util.Collections.synchronizedList(mutableListOf<String>())
         controller.saveCamera(null, camera {
+            if (it.startsWith("PATCH") || it.startsWith("POST")) sent += it.substringAfter("/api/v1/").substringBefore('&')
             when {
                 it.startsWith("PATCH") && "motion/sensitivity" in it -> """{"restart_required":["streaming"]}"""
+                it.startsWith("PATCH") && "image/contrast" in it -> "nonsense"
+                "restart" in it || it.startsWith("PATCH") -> "{}"
                 "motion/sensitivity" in it -> """{"sensitivity":5}"""
-                "/config" in it -> """{"motion":{"enabled":true}}"""
+                "/config" in it -> """{"motion":{"enabled":true},"image":{"brightness":128,"contrast":128}}"""
                 else -> normal(it)
             }
         }, "key")
         until("sensitivity") { controller.motionSensitivity == 5 }
         assertNull(controller.micEnabled)
-        controller.changeMotionSensitivity(5)
-        until("restart") { controller.restartNeeded }
+        controller.change("motion/sensitivity", 7, 5)
+        controller.change("image/brightness", 100, 128)
+        controller.change("image/contrast", 100, 128)
+        controller.change("image/saturation", 100, 128)
+        controller.change("image/saturation", 128, 128)
+        assertEquals(7, controller.chosen("motion/sensitivity", 5))
+        assertTrue(sent.isEmpty())
+
+        controller.applyChanges()
+        until("applied") { !controller.applying }
+        assertEquals(
+            listOf("settings/motion/sensitivity", "settings/image/brightness", "settings/image/contrast", "actions/services/streaming/restart"),
+            sent,
+        )
+        // What the camera did not take stays a change; else the screen shows what the camera reports.
+        assertEquals(setOf("image/contrast"), controller.changes.keys)
+        assertTrue(controller.message.orEmpty().startsWith("Contrast: "))
+        controller.disconnect()
+        assertTrue(controller.changes.isEmpty())
+    }
+
+    @Test
+    fun prudyntIsRestartedAndItsPreviewAddressPutTogether() {
+        val sent = java.util.Collections.synchronizedList(mutableListOf<String>())
+        controller.saveCamera(null, camera {
+            if (it.startsWith("PATCH") || it.startsWith("POST")) sent += it.substringAfter("/api/v1/").substringBefore('&')
+            when {
+                "/state" in it -> """{"streams":[{"id":1,"rtsp_url":"rtsp://127.0.0.1:554/ch1"}]}"""
+                "/config" in it -> """{"backend":{"name":"prudynt","raw":{"rtsp":{"username":"u","password":"p@"}}}}"""
+                it.startsWith("PATCH") -> """{"restart_required":[]}"""
+                else -> normal(it)
+            }
+        }, "key")
+        until("preview") { controller.previewUri != null }
+        assertEquals("rtsp://u:p%40@127.0.0.1:554/ch1", controller.previewUri.toString())
+        controller.change("streams/0/fps", 20, 25)
+        controller.applyChanges()
+        until("applied") { !controller.applying }
+        assertEquals(listOf("settings/streams/0/fps", "actions/services/streaming/restart"), sent)
     }
 
     @Test

@@ -45,11 +45,13 @@ fun Page(
     actions: @Composable RowScope.() -> Unit = {},
     loading: Boolean = false,
     snackbar: SnackbarHostState? = null,
+    floatingButton: @Composable () -> Unit = {},
     content: @Composable (PaddingValues) -> Unit,
 ) {
     BackHandler(onBack = onBack)
     Scaffold(
         snackbarHost = { if (snackbar != null) SnackbarHost(snackbar) },
+        floatingActionButton = floatingButton,
         topBar = {
             Column {
                 TopAppBar(
