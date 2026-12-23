@@ -22,7 +22,12 @@ cameras, over the local network.
 
 ## Install
 
-Requires Android 10 or newer. Download the APK from [Releases](https://github.com/Garbaz/thingino-remote/releases).
+Requires Android 10 or newer.
+
+- With [Obtainium](https://github.com/ImranR98/Obtainium), which also keeps the app up to date:
+  [add Thingino Remote to Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/Garbaz/thingino-remote),
+  or enter `https://github.com/Garbaz/thingino-remote` there as the app's source.
+- Or download the APK from [Releases](https://github.com/Garbaz/thingino-remote/releases).
 
 ## Usage
 
