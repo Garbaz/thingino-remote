@@ -140,6 +140,7 @@ fun CameraScreen(vm: CameraController, onRecordings: () -> Unit, onSettings: () 
                 ) {
                     RecordButton(vm)
                     Sound(vm)
+                    Snapshot(vm)
                     // Its place is kept, so the record button does not move once the motors are known.
                     Box(Modifier.height(44.dp)) { if (vm.motors != null) Presets(vm) }
                     if (vm.panControlNow == PanControl.Arrows) StepChoice(vm)
@@ -160,7 +161,9 @@ fun CameraScreen(vm: CameraController, onRecordings: () -> Unit, onSettings: () 
                             if (vm.motors != null) Presets(vm)
                         }
                         RecordButton(vm)
-                        Box(Modifier.width(PresetsWidth), contentAlignment = Alignment.Center) { Sound(vm) }
+                        Box(Modifier.width(PresetsWidth), contentAlignment = Alignment.Center) {
+                            Row { Sound(vm); Snapshot(vm) }
+                        }
                     }
                 }
             }
@@ -414,6 +417,16 @@ private fun RecordButton(vm: CameraController) {
         }
         Box(Modifier.size(inner).clip(RoundedCornerShape(corner)).background(if (lit) RecordRed else Color.DarkGray))
     }
+}
+
+/** Takes a picture at full size, which the camera needs a moment for, and shows it. */
+@Composable
+private fun Snapshot(vm: CameraController) {
+    Box(contentAlignment = Alignment.Center) {
+        RoundIcon(PhotoCamera, "Take a snapshot", enabled = vm.connection is Connection.Connected, onClick = vm::takeSnapshot)
+        if (vm.takingSnapshot) CircularProgressIndicator(Modifier.size(36.dp), color = Color.White, strokeWidth = 2.dp)
+    }
+    vm.snapshot?.let { SnapshotDialog(vm, it) }
 }
 
 /** Whether the preview plays the camera's sound. */

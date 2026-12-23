@@ -109,5 +109,13 @@ val VolumeOff = pathIcon(
         "c1.38-0.31 2.63-0.95 3.69-1.81L19.73,21 21,19.73l-9-9L4.27,3zM12,4L9.91,6.09 12,8.18V4z",
 )
 
+/** Material's "photo_camera", which the core icon set lacks. */
+val PhotoCamera = pathIcon(
+    "PhotoCamera",
+    "M12,8.8a3.2,3.2 0,1 1,0 6.4a3.2,3.2 0,1 1,0 -6.4z" +
+        "M9,2L7.17,4H4c-1.1,0-2,0.9-2,2v12c0,1.1 0.9,2 2,2h16c1.1,0 2-0.9 2-2V6c0-1.1-0.9-2-2-2h-3.17L15,2H9z" +
+        "M12,17c-2.76,0-5-2.24-5-5s2.24-5 5-5 5,2.24 5,5-2.24,5-5,5z",
+)
+
 private fun pathIcon(name: String, path: String) =
     materialIcon(name) { addPath(addPathNodes(path), fill = SolidColor(Color.Black)) }

@@ -10,7 +10,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.io.File
 import java.io.IOException
+import java.io.OutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -97,6 +102,13 @@ class CameraController(private val app: Application) {
     /** The video recorder's settings and the mounts it can record to; null until loaded. */
     var recorder by mutableStateOf<JSONObject?>(null); private set
 
+    /** Settings [config] leaves out; null where the camera has none. */
+    var micEnabled by mutableStateOf<Boolean?>(null); private set
+    var motionSensitivity by mutableStateOf<Int?>(null); private set
+
+    /** A changed setting waits for the camera's streamer to be restarted. */
+    var restartNeeded by mutableStateOf(false); private set
+
     /** The RTSP address of the substream, with its login, for the preview. */
     var previewUri by mutableStateOf<Uri?>(null); private set
 
@@ -112,6 +124,11 @@ class CameraController(private val app: Application) {
 
     /** Recording is being started or stopped; the camera takes a moment. */
     var recordPending by mutableStateOf(false); private set
+
+    var takingSnapshot by mutableStateOf(false); private set
+
+    /** The picture just taken, in the cache; null once dealt with. */
+    var snapshot by mutableStateOf<File?>(null); private set
 
     /** A screen is visible; the preview only plays meanwhile. */
     var visible by mutableStateOf(false); private set
@@ -188,6 +205,7 @@ class CameraController(private val app: Application) {
         val camera = camera
         leave(next = camera?.id.takeUnless { settings.disconnected })
         state = null; position = null; motors = null; presets = emptyList(); config = null; recorder = null
+        micEnabled = null; motionSensitivity = null; restartNeeded = false; takingSnapshot = false
         previewUri = null
         if (camera == null) {
             api = null
@@ -309,6 +327,14 @@ class CameraController(private val app: Application) {
             }
         }
         if (motors != null) poll({ it.position() }) { position = it }
+        loadSingleSettings(api)
+    }
+
+    private suspend fun loadSingleSettings(api: CameraApi) {
+        micEnabled = part("Microphone") { api.setting("audio/mic-enabled", "mic_enabled") as? Boolean }
+        if (config?.has("motion") == true) {
+            motionSensitivity = part("Motion detection") { (api.setting("motion/sensitivity", "sensitivity") as? Number)?.toInt() }
+        }
     }
 
     private suspend fun <T> part(what: String, fetch: () -> T?): T? = try {
@@ -541,8 +567,31 @@ class CameraController(private val app: Application) {
      * config answers "applied" but leaves some of them unchanged.)
      */
     fun setSetting(what: String, path: String, key: String, value: Any) = apply(what) {
-        io { it.setSetting(path, key, value) }
+        if (io { it.setSetting(path, key, value) }) restartNeeded = true
         config = io { it.config() }
+    }
+
+    fun setMicrophone(on: Boolean) = apply("Microphone") {
+        if (io { it.setSetting("audio/mic-enabled", "mic_enabled", on) }) restartNeeded = true
+        loadSingleSettings(it)
+    }
+
+    fun changeMotionSensitivity(value: Int) = apply("Motion detection") {
+        if (io { it.setSetting("motion/sensitivity", "sensitivity", value) }) restartNeeded = true
+        loadSingleSettings(it)
+    }
+
+    fun postponeRestart() {
+        restartNeeded = false
+    }
+
+    fun restartStreamer() {
+        restartNeeded = false
+        apply("Restart") {
+            io { it.restartStreamer() }
+            config = io { it.config() }
+            state = io { it.state() }
+        }
     }
 
     fun setPrivacy(enabled: Boolean) = apply("Privacy screen") {
@@ -614,25 +663,12 @@ class CameraController(private val app: Application) {
         scope.launch {
             try {
                 io {
-                    val resolver = app.contentResolver
-                    val values = ContentValues().apply {
-                        put(MediaStore.Video.Media.DISPLAY_NAME, name)
-                        put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                        put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/$DOWNLOAD_FOLDER")
-                        put(MediaStore.Video.Media.IS_PENDING, 1)
-                    }
-                    val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
-                        ?: throw IOException("Cannot create the file")
-                    try {
-                        resolver.openOutputStream(uri)!!.use { out ->
-                            CameraFile(api.http, api.filePath(entry.path)).copyTo(out) { copied ->
-                                if (entry.size > 0) downloads[entry.path] = (copied.toFloat() / entry.size).coerceAtMost(1f)
-                            }
+                    saveMedia(
+                        MediaStore.Video.Media.EXTERNAL_CONTENT_URI, name, "video/mp4", Environment.DIRECTORY_MOVIES,
+                    ) { out ->
+                        CameraFile(api.http, api.filePath(entry.path)).copyTo(out) { copied ->
+                            if (entry.size > 0) downloads[entry.path] = (copied.toFloat() / entry.size).coerceAtMost(1f)
                         }
-                        resolver.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null)
-                    } catch (e: Exception) {
-                        resolver.delete(uri, null, null)
-                        throw e
                     }
                 }
                 message = "Saved ${entry.name} to Movies/$DOWNLOAD_FOLDER"
@@ -641,6 +677,73 @@ class CameraController(private val app: Application) {
             } finally {
                 downloads.remove(entry.path)
             }
+        }
+    }
+
+    // Snapshots
+
+    /** Takes a picture at the main stream's full size. */
+    fun takeSnapshot() {
+        val api = api ?: return
+        if (takingSnapshot) return
+        takingSnapshot = true
+        val name = (connection as? Connection.Connected)?.device?.hostname?.ifEmpty { null } ?: "camera"
+        launchInSession {
+            try {
+                snapshot = io {
+                    val bytes = api.snapshot(0)
+                    val time = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.ROOT).format(Date())
+                    val folder = File(app.cacheDir, "snapshots")
+                    // An app it was shared with may still be reading the last one, but hardly an older one.
+                    folder.listFiles()?.sortedDescending()?.drop(1)?.forEach { it.delete() }
+                    folder.mkdirs()
+                    File(folder, "${name.replace('/', '_')}_$time.jpg").apply { writeBytes(bytes) }
+                }
+            } catch (e: IOException) {
+                fail("Snapshot", e)
+            } finally {
+                if (this@CameraController.api === api) takingSnapshot = false
+            }
+        }
+    }
+
+    fun closeSnapshot() {
+        snapshot = null
+    }
+
+    fun saveSnapshot() {
+        val picture = snapshot ?: return
+        snapshot = null
+        scope.launch {
+            try {
+                io {
+                    saveMedia(
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI, picture.name, "image/jpeg", Environment.DIRECTORY_PICTURES,
+                    ) { out -> picture.inputStream().use { it.copyTo(out) } }
+                }
+                message = "Saved to Pictures/$DOWNLOAD_FOLDER"
+            } catch (e: IOException) {
+                fail("Snapshot", e)
+            }
+        }
+    }
+
+    /** Writes a new file into the phone's shared media, visible to other apps once complete. */
+    private fun saveMedia(collection: Uri, name: String, type: String, folder: String, write: (OutputStream) -> Unit) {
+        val resolver = app.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, type)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "$folder/$DOWNLOAD_FOLDER")
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(collection, values) ?: throw IOException("Cannot create the file")
+        try {
+            resolver.openOutputStream(uri)!!.use(write)
+            resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+        } catch (e: Exception) {
+            resolver.delete(uri, null, null)
+            throw e
         }
     }
 

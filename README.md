@@ -15,7 +15,8 @@ cameras, over the local network.
 - **Pan and tilt**, for cameras with motors: draw an arrow to where the camera should look, use it like a joystick, or
   tap arrows; positions can be saved as presets
 - **Recordings**: start and stop them, play them from the camera's storage, or download them to the phone
-- **Camera settings**: day/night mode, privacy screen, picture and recording
+- **Snapshots** at the camera's full resolution, to save or share
+- **Camera settings**: day/night mode, privacy screen, picture, recording, microphone and motion detection
 - **Several cameras**: save them and switch between them
 
 ## Install

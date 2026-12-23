@@ -124,6 +124,7 @@ fun SettingsScreen(vm: CameraController, onBack: () -> Unit) {
         SubPage.Licenses -> return LicensesScreen(onBack = { sub = null })
         SubPage.Log -> return LogScreen(onBack = { sub = null })
     }
+    if (vm.restartNeeded) RestartDialog(vm)
     Page("Settings", onBack, loading = vm.applying, snackbar = rememberMessages(vm)) { padding ->
         Column(Modifier.padding(padding).verticalScroll(scroll).padding(bottom = 32.dp)) {
             CamerasSection(vm)
@@ -136,7 +137,11 @@ fun SettingsScreen(vm: CameraController, onBack: () -> Unit) {
                         video != null -> RecordingSection(vm, video)
                         storage != null -> StorageSection(vm, storage)
                     }
-                    vm.config?.let { ImageSection(vm, it) }
+                    vm.micEnabled?.let { MicrophoneSection(vm, it) }
+                    vm.config?.let { config ->
+                        config.optJSONObject("motion")?.let { MotionSection(vm, config, it) }
+                        ImageSection(vm, config)
+                    }
                 }
                 vm.motors?.let { PanTiltSection(vm, it) }
             }
@@ -327,17 +332,8 @@ private fun RecordingSection(vm: CameraController, video: JSONObject) {
         ) { vm.changeRecorder { put("mount", it) } }
     }
     StreamChoice(vm, video.optInt("channel")) { vm.changeRecorder { put("channel", it) } }
-    val duration = video.optInt("duration", 60)
-    Setting("Clip duration", "A recording continues in a new file after this long.") {
-        ValueMenu(
-            options = (listOf(1, 2, 5, 10, 15, 30, 60).map { it * 60 } + duration).distinct().sorted(),
-            selected = duration,
-            text = { s -> if (s % 60 == 0) "${s / 60} min" else "$s s" },
-        ) { vm.changeRecorder { put("duration", it) } }
-    }
-    Toggle("Start recording on boot", "Also after a power cut.", video.optBoolean("autostart")) {
-        vm.changeRecorder { put("autostart", it) }
-    }
+    ClipDuration(video.optInt("duration", 60)) { vm.changeRecorder { put("duration", it) } }
+    RecordOnBoot(video.optBoolean("autostart")) { vm.changeRecorder { put("autostart", it) } }
     Toggle("Storage manager", "Deletes the oldest recordings so the storage never runs full.", video.optBoolean("cleanup_enabled")) {
         vm.changeRecorder { put("cleanup_enabled", it) }
     }
@@ -367,6 +363,75 @@ private fun StorageSection(vm: CameraController, storage: JSONObject) {
     StreamChoice(vm, storage.takeUnless { it.isNull("channel") }?.optInt("channel")) {
         vm.setSetting("Stream to record", "storage/channel", "channel", it)
     }
+    if (storage.has("duration")) ClipDuration(storage.optInt("duration", 60)) {
+        vm.setSetting("Clip duration", "storage/duration", "duration", it)
+    }
+    if (storage.has("autostart")) RecordOnBoot(storage.optBoolean("autostart")) {
+        vm.setSetting("Start recording on boot", "storage/autostart", "autostart", it)
+    }
+}
+
+@Composable
+private fun ClipDuration(duration: Int, onChange: (Int) -> Unit) {
+    Setting("Clip duration", "A recording continues in a new file after this long.") {
+        ValueMenu(
+            options = (listOf(1, 2, 5, 10, 15, 30, 60).map { it * 60 } + duration).distinct().sorted(),
+            selected = duration,
+            text = { s -> if (s % 60 == 0) "${s / 60} min" else "$s s" },
+            onSelect = onChange,
+        )
+    }
+}
+
+@Composable
+private fun RecordOnBoot(on: Boolean, onChange: (Boolean) -> Unit) =
+    Toggle("Start recording on boot", "Also after a power cut.", on, onChange)
+
+@Composable
+private fun MicrophoneSection(vm: CameraController, on: Boolean) {
+    Section("Sound")
+    Toggle("Microphone", "Off, neither the recordings nor the preview have sound.", on) { vm.setMicrophone(it) }
+}
+
+@Composable
+private fun MotionSection(vm: CameraController, config: JSONObject, motion: JSONObject) {
+    Section("Motion detection")
+    Toggle(
+        "Detect motion",
+        "What the camera does then, such as sending a message, is set in its web interface.",
+        motion.optBoolean("enabled"),
+    ) { vm.setSetting("Motion detection", "motion/enabled", "enabled", it) }
+    // The ranges of the two streamers; raptor reports nothing while its default, 3, is in use.
+    val raptor = config.optJSONObject("backend")?.optString("name") == "raptor"
+    val sensitivity = vm.motionSensitivity ?: if (raptor) 3 else return
+    val enabled = LocalEnabled.current
+    val range = if (raptor) 0..4 else 1..8
+    val slider = remember(range) {
+        SliderState(sensitivity.toFloat(), steps = range.last - range.first - 1, trackRange = range.first.toFloat()..range.last.toFloat())
+    }
+    LaunchedEffect(enabled, sensitivity) { if (enabled) slider.value = sensitivity.toFloat() }
+    Setting("Sensitivity", below = {
+        Slider(
+            slider, { slider.value = it },
+            enabled = enabled,
+            onValueChangeFinished = {
+                val value = slider.value.roundToInt()
+                if (value != sensitivity) vm.changeMotionSensitivity(value)
+            },
+        )
+    })
+}
+
+/** Some settings only take effect once the camera's streamer starts anew. */
+@Composable
+private fun RestartDialog(vm: CameraController) {
+    AlertDialog(
+        onDismissRequest = vm::postponeRestart,
+        title = { Text("Restart the streamer?") },
+        text = { Text("The change takes effect once the camera's streamer restarts. Preview and recording stop meanwhile.") },
+        confirmButton = { TextButton(onClick = vm::restartStreamer) { Text("Restart") } },
+        dismissButton = { TextButton(onClick = vm::postponeRestart) { Text("Later") } },
+    )
 }
 
 /** Which stream to record, each by its height; none chosen where the camera has no setting yet. */

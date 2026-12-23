@@ -15,8 +15,8 @@ open class AnswerException(message: String, cause: Throwable? = null) : IOExcept
 
 class HttpException(val code: Int, message: String) : AnswerException(message)
 
-/** The camera answered with something other than JSON, as its web server does for a page it does not have. */
-class NotJsonException(path: String) : AnswerException("No data from ${path.substringBefore('?')}")
+/** The camera answered with something other than what was asked for, as its web server does for a page it does not have. */
+class NoDataException(path: String) : AnswerException("No data from ${path.substringBefore('?')}")
 
 /** A response whose body is still on the wire; close it to close the connection. */
 class HttpStream(val code: Int, val headers: Map<String, String>, val body: InputStream, private val socket: Socket) :
@@ -97,17 +97,21 @@ class Http(val host: String, private val token: String) {
     val waiting get() = requests.get() > 0
 
     /** The whole body; throws [HttpException] for a status other than 2xx. */
-    fun request(method: String, path: String, body: ByteArray? = null, contentType: String? = null): ByteArray {
+    fun request(
+        method: String, path: String, body: ByteArray? = null, contentType: String? = null, readTimeoutMs: Int = 15_000,
+    ): ByteArray {
         requests.incrementAndGet()
         try {
-            return exchange(method, path, body, contentType)
+            return exchange(method, path, body, contentType, readTimeoutMs)
         } finally {
             requests.decrementAndGet()
         }
     }
 
-    private fun exchange(method: String, path: String, body: ByteArray?, contentType: String?): ByteArray =
-        open(method, path, body, contentType).use { response ->
+    private fun exchange(
+        method: String, path: String, body: ByteArray?, contentType: String?, readTimeoutMs: Int,
+    ): ByteArray =
+        open(method, path, body, contentType, readTimeoutMs = readTimeoutMs).use { response ->
             val bytes = try {
                 readAll(response.body, response.contentLength)
             } catch (e: IOException) {

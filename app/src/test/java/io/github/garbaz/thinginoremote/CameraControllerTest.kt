@@ -174,6 +174,32 @@ class CameraControllerTest {
     }
 
     @Test
+    fun settingsTheConfigLeavesOutAreReadAndChanged() {
+        controller.saveCamera(null, camera {
+            when {
+                it.startsWith("PATCH") && "motion/sensitivity" in it -> """{"restart_required":["streaming"]}"""
+                "motion/sensitivity" in it -> """{"sensitivity":5}"""
+                "/config" in it -> """{"motion":{"enabled":true}}"""
+                else -> normal(it)
+            }
+        }, "key")
+        until("sensitivity") { controller.motionSensitivity == 5 }
+        assertNull(controller.micEnabled)
+        controller.changeMotionSensitivity(5)
+        until("restart") { controller.restartNeeded }
+    }
+
+    @Test
+    fun anAnswerThatIsNoPictureIsReported() {
+        controller.saveCamera(null, camera { if ("/x/ch0.jpg" in it) "no picture" else normal(it) }, "key")
+        until("connected", ::connected)
+        controller.takeSnapshot()
+        until("reported") { controller.message.orEmpty().startsWith("Snapshot: No data") }
+        assertNull(controller.snapshot)
+        assertFalse(controller.takingSnapshot)
+    }
+
+    @Test
     fun theSingleCameraOfOlderVersionsIsKept() {
         val app = RuntimeEnvironment.getApplication()
         app.getSharedPreferences("settings", 0).edit().clear().putString("host", "h").putString("apiKey", "k").commit()

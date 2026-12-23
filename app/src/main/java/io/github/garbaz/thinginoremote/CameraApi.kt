@@ -56,14 +56,14 @@ data class RtspLogin(val username: String, val password: String, val port: Int)
 class CameraApi(val http: Http) {
     private fun agent(path: String) = "/x/agent.cgi?agent_path=" + enc("/api/v1$path")
 
-    private fun json(method: String, path: String, body: JSONObject? = null): JSONObject {
-        val bytes = http.request(method, path, body?.toString()?.toByteArray())
+    private fun json(method: String, path: String, body: JSONObject? = null, readTimeoutMs: Int = 15_000): JSONObject {
+        val bytes = http.request(method, path, body?.toString()?.toByteArray(), readTimeoutMs = readTimeoutMs)
         val text = bytes.toString(Charsets.UTF_8).trim()
         if (text.isEmpty()) return JSONObject()
         return try {
             JSONObject(text)
         } catch (e: org.json.JSONException) {
-            throw NotJsonException(path).also { AppLog.warn(it.message.orEmpty()) }
+            throw NoDataException(path).also { AppLog.warn(it.message.orEmpty()) }
         }
     }
 
@@ -95,9 +95,35 @@ class CameraApi(val http: Http) {
     /** The persisted settings, as the camera reports them. */
     fun config(): JSONObject = json("GET", agent("/config"))
 
-    /** Changes one setting through its own endpoint, such as "image/anti-flicker" or "storage/channel". */
-    fun setSetting(path: String, key: String, value: Any) {
-        json("PATCH", agent("/settings/$path"), JSONObject().put(key, value))
+    /** A setting [config] leaves out; null if the camera has no such setting or no value for it. */
+    fun setting(path: String, key: String): Any? = try {
+        json("GET", agent("/settings/$path")).opt(key).takeUnless { it == JSONObject.NULL }
+    } catch (e: AnswerException) {
+        null
+    }
+
+    /**
+     * Changes one setting through its own endpoint, such as "image/anti-flicker" or "storage/channel".
+     * True if that only takes effect once the streamer is restarted.
+     */
+    fun setSetting(path: String, key: String, value: Any): Boolean {
+        // Some take the camera long, such as 16 s for the microphone.
+        val answer = json("PATCH", agent("/settings/$path"), JSONObject().put(key, value), readTimeoutMs = 60_000)
+        return answer.optJSONArray("restart_required")?.let { it.length() > 0 } == true
+    }
+
+    /** Restarts the camera's streamer; preview and recording stop meanwhile. */
+    fun restartStreamer() {
+        json("POST", agent("/actions/services/streaming/restart"), readTimeoutMs = 60_000)
+    }
+
+    /** What the camera sees now as a JPEG, at the full size of [stream]. */
+    fun snapshot(stream: Int): ByteArray {
+        val path = "/x/ch$stream.jpg"
+        val bytes = http.request("GET", path)
+        val jpeg = bytes.size > 2 && bytes[0] == 0xff.toByte() && bytes[1] == 0xd8.toByte()
+        if (!jpeg) throw NoDataException(path).also { AppLog.warn(it.message.orEmpty()) }
+        return bytes
     }
 
     /** Records until stopped, in files of the configured length. */
@@ -116,7 +142,7 @@ class CameraApi(val http: Http) {
      */
     fun recorder(): JSONObject? = try {
         json("GET", "/x/tool-record.cgi").getJSONObject("data")
-    } catch (e: NotJsonException) {
+    } catch (e: NoDataException) {
         null
     }
 
@@ -172,7 +198,7 @@ class CameraApi(val http: Http) {
     fun motorParams(): MotorParams? {
         val params = try {
             json("GET", "/x/json-motor-params.cgi")
-        } catch (e: NotJsonException) {
+        } catch (e: NoDataException) {
             return null
         }
         // Only the newer motor daemon (thingino-motors v2) reports whether a continuous move runs.
