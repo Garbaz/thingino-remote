@@ -148,8 +148,8 @@ fun SettingsScreen(vm: CameraController, onBack: () -> Unit) {
         // The end can be scrolled out from under the floating button.
         Column(Modifier.padding(padding).verticalScroll(scroll).padding(bottom = 88.dp)) {
             CamerasSection(vm)
+            AppSection(vm)
             if (connected) {
-                LiveViewSection(vm)
                 // While the changes are applied, the controls wait for the camera's answer.
                 CompositionLocalProvider(LocalEnabled provides !vm.applying) {
                     RecordingSection(vm)
@@ -584,26 +584,25 @@ private fun ImageSection(vm: CameraController, config: JSONObject) {
     }
 }
 
-/** How this phone shows and steers the camera; the camera has no part in it, so it counts at once. */
+/** What concerns only the app, whichever camera is connected; it counts at once. */
 @Composable
-private fun LiveViewSection(vm: CameraController) {
-    val hasSound = vm.previewStream?.audio == true
-    val motors = vm.motors
-    if (!hasSound && motors == null) return
-    Section("Live view")
-    if (hasSound) Setting("Sound", "Plays the camera's sound on this phone while you watch. Recordings are not affected.") {
+private fun AppSection(vm: CameraController) {
+    // Until a camera says otherwise, all are to choose from.
+    val joystick = vm.motors?.continuous != false
+    Section("App")
+    Setting("Live sound", "Plays the camera's sound on this phone while you watch. Recordings are not affected.") {
         Switch(vm.sound, onCheckedChange = vm::changeSound)
     }
-    if (motors != null) Setting(
-        "Pan and tilt",
+    Setting(
+        "Pan and tilt controls",
         "Arrows: tap an arrow to move one step, hold it to keep moving.\n\n" +
             "Aim: draw an arrow on the picture. When you let go, the camera turns until what is at the arrow's tip is where the arrow began.\n\n" +
             "Joystick: drag and hold; the camera turns that way until you let go, faster the further you drag." +
-            if (motors.continuous) "" else " This camera's firmware cannot do that: it takes Thingino with kernel 7.",
+            if (joystick) "" else " This camera's firmware cannot do that: it takes Thingino with kernel 7.",
         below = {
             Choice(
-                PanControl.entries, vm.panControlNow ?: PanControl.Aim, { it.name },
-                available = { it != PanControl.Joystick || motors.continuous },
+                PanControl.entries, vm.panControlNow ?: vm.panControl, { it.name },
+                available = { it != PanControl.Joystick || joystick },
             ) { vm.changePanControl(it) }
         },
     )
