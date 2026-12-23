@@ -1,0 +1,9 @@
+First release.
+
+- Live view with sound, at a delay close to the camera's own
+- Pan and tilt: Aim, Joystick or Arrows, and saved positions
+- Start, stop, play and download recordings
+- Snapshots at full resolution
+- Settings for recording, including on motion, and for the picture
+- Several cameras
+- Works with Thingino's stable and development firmware
