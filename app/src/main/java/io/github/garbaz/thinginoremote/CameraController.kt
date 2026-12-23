@@ -618,7 +618,8 @@ class CameraController(private val app: Application) {
                 val folder = recordRoot().removePrefix(mount).trim('/')
                 // raptor names its files like this.
                 val template = video?.optString("filename")?.ifBlank { null } ?: "%Y-%m-%d/%H/%H-%M-%S"
-                return api.setRecordOnMotion(value as Boolean, mount, folder, template) && prudynt
+                // Neither streamer detects anything before a restart if it started with the detection off.
+                return api.setRecordOnMotion(value as Boolean, mount, folder, template)
             }
             else -> {
                 if (path == RECORD_ON_BOOT && value == true) api.setSetting("storage/channel", "channel", MAIN_STREAM)

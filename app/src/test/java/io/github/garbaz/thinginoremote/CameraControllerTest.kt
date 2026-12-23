@@ -244,6 +244,29 @@ class CameraControllerTest {
     }
 
     @Test
+    fun recordingOnMotionSavesWithTheOtherRecordings() {
+        val sent = java.util.Collections.synchronizedList(mutableListOf<String>())
+        controller.saveCamera(null, camera {
+            if (it.startsWith("PATCH") || it.startsWith("POST")) sent += it.substringAfter("/x/").substringAfter("/api/v1/").substringBefore('&').substringBefore('?')
+            when {
+                "motion/" in it -> """{"enabled":false,"send_video":false}"""
+                "json-config-send2" in it -> """{"config":{"storage":{"mount":""}}}"""
+                "/config" in it -> """{"motion":{"enabled":false},"storage":{"device_path":"/mnt/mmcblk0p1/raptor"}}"""
+                "restart" in it -> "{}"
+                else -> normal(it)
+            }
+        }, "key")
+        until("motion") { controller.recordOnMotion == false }
+        controller.change(CameraController.RECORD_ON_MOTION, true, false)
+        controller.applyChanges()
+        until("applied") { !controller.applying }
+        assertEquals(
+            listOf("json-config-send2.cgi", "settings/motion/outputs/send2/storage", "settings/motion/enabled", "actions/services/streaming/restart"),
+            sent,
+        )
+    }
+
+    @Test
     fun anAnswerThatIsNoPictureIsReported() {
         controller.saveCamera(null, camera { if ("/x/ch0.jpg" in it) "no picture" else normal(it) }, "key")
         until("connected", ::connected)

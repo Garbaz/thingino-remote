@@ -16,7 +16,8 @@ cameras, over the local network.
   tap arrows; positions can be saved as presets
 - **Recordings**: start and stop them, play them from the camera's storage, or download them to the phone
 - **Snapshots** at the camera's full resolution, to save or share
-- **Camera settings**: day/night mode, privacy screen, picture, recording, microphone and motion detection
+- **Camera settings**: recording quality, recording on boot or on motion, microphone, day/night mode, privacy
+  screen and picture
 - **Several cameras**: save them and switch between them
 
 ## Install
