@@ -35,7 +35,6 @@ import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -139,10 +138,9 @@ fun CameraScreen(vm: CameraController, onRecordings: () -> Unit, onSettings: () 
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     RecordButton(vm)
-                    Sound(vm)
                     Snapshot(vm)
                     // Its place is kept, so the record button does not move once the motors are known.
-                    Box(Modifier.height(44.dp)) { if (vm.motors != null) Presets(vm) }
+                    Box(Modifier.size(48.dp)) { if (vm.motors != null) Presets(vm) }
                     if (vm.panControlNow == PanControl.Arrows) StepChoice(vm)
                 }
             } else {
@@ -155,15 +153,13 @@ fun CameraScreen(vm: CameraController, onRecordings: () -> Unit, onSettings: () 
                     // Both sides equally wide keep the record button in the middle.
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(24.dp),
+                        horizontalArrangement = Arrangement.spacedBy(48.dp),
                     ) {
-                        Box(Modifier.width(PresetsWidth), contentAlignment = Alignment.Center) {
+                        Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
                             if (vm.motors != null) Presets(vm)
                         }
                         RecordButton(vm)
-                        Box(Modifier.width(PresetsWidth), contentAlignment = Alignment.Center) {
-                            Row { Sound(vm); Snapshot(vm) }
-                        }
+                        Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) { Snapshot(vm) }
                     }
                 }
             }
@@ -182,12 +178,15 @@ private fun TopBar(vm: CameraController, landscape: Boolean, bar: Dp, onRecordin
         if (landscape) {
             Column(Modifier.align(Alignment.TopStart), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 recordings()
+                Sound(vm)
                 if (bar >= 96.dp) CameraLabel(vm, Modifier.widthIn(max = bar - 24.dp))
             }
         } else {
-            Row(Modifier.align(Alignment.TopStart), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Up to the settings button at the other end.
+            Row(Modifier.align(Alignment.TopStart).padding(end = 56.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 recordings()
-                CameraLabel(vm, Modifier.widthIn(max = 240.dp))
+                Sound(vm)
+                CameraLabel(vm, Modifier.weight(1f, fill = false))
             }
         }
         RoundIcon(Icons.Default.Settings, "Settings", Modifier.align(Alignment.TopEnd), onClick = onSettings)
@@ -439,8 +438,6 @@ private fun Sound(vm: CameraController) {
     ) { vm.changeSound(!vm.sound) }
 }
 
-private val PresetsWidth = 96.dp
-
 /**
  * The camera's preset positions, in a menu that closes once one is chosen; hold one to delete it.
  */
@@ -453,7 +450,7 @@ private fun Presets(vm: CameraController) {
     var deleting by remember { mutableStateOf<Preset?>(null) }
     val haptics = LocalHapticFeedback.current
     Box {
-        Pill(Icons.Default.Place, "Positions", enabled, onClick = { open = true })
+        RoundIcon(Framing, "Positions", enabled = enabled) { open = true }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             vm.presets.forEach { preset ->
                 MenuRow(
@@ -508,9 +505,9 @@ private fun StepChoice(vm: CameraController) {
     }
 }
 
-/** What a menu over the picture is about, its value if it holds one, and the menu's arrow. */
+/** What a menu over the picture is about, its value, and the menu's arrow. */
 @Composable
-private fun Pill(icon: ImageVector, label: String, enabled: Boolean, value: String? = null, onClick: () -> Unit) {
+private fun Pill(icon: ImageVector, label: String, enabled: Boolean, value: String, onClick: () -> Unit) {
     val tint = if (enabled) Color.White else Color.Gray
     Row(
         Modifier.clip(RoundedCornerShape(24.dp)).background(Scrim)
@@ -520,7 +517,7 @@ private fun Pill(icon: ImageVector, label: String, enabled: Boolean, value: Stri
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
-        if (value != null) Text(value, style = MaterialTheme.typography.labelLarge, color = tint, maxLines = 1)
+        Text(value, style = MaterialTheme.typography.labelLarge, color = tint, maxLines = 1)
         Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
     }
 }

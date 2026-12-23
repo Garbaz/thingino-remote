@@ -200,6 +200,21 @@ class CameraControllerTest {
     }
 
     @Test
+    fun sizesFitTheSensor() {
+        controller.saveCamera(null, camera {
+            when {
+                "sensor0/width" in it -> "2560\n"
+                "sensor0/height" in it -> "1440\n"
+                "sensor0/fps" in it -> "30\n"
+                else -> normal(it)
+            }
+        }, "key")
+        until("sensor") { controller.sensor != null }
+        assertEquals(listOf(2560 to 1440, 1920 to 1080, 1280 to 720), controller.sensor?.sizes)
+        assertEquals(listOf(2304 to 1296, 1920 to 1080, 1280 to 720), Sensor(2304, 1296, 25).sizes)
+    }
+
+    @Test
     fun theSingleCameraOfOlderVersionsIsKept() {
         val app = RuntimeEnvironment.getApplication()
         app.getSharedPreferences("settings", 0).edit().clear().putString("host", "h").putString("apiKey", "k").commit()

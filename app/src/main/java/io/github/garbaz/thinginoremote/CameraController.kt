@@ -106,6 +106,8 @@ class CameraController(private val app: Application) {
     var micEnabled by mutableStateOf<Boolean?>(null); private set
     var motionSensitivity by mutableStateOf<Int?>(null); private set
 
+    var sensor by mutableStateOf<Sensor?>(null); private set
+
     /** A changed setting waits for the camera's streamer to be restarted. */
     var restartNeeded by mutableStateOf(false); private set
 
@@ -205,7 +207,7 @@ class CameraController(private val app: Application) {
         val camera = camera
         leave(next = camera?.id.takeUnless { settings.disconnected })
         state = null; position = null; motors = null; presets = emptyList(); config = null; recorder = null
-        micEnabled = null; motionSensitivity = null; restartNeeded = false; takingSnapshot = false
+        micEnabled = null; motionSensitivity = null; sensor = null; restartNeeded = false; takingSnapshot = false
         previewUri = null
         if (camera == null) {
             api = null
@@ -328,6 +330,7 @@ class CameraController(private val app: Application) {
         }
         if (motors != null) poll({ it.position() }) { position = it }
         loadSingleSettings(api)
+        sensor = part("Sensor") { api.sensor() }
     }
 
     private suspend fun loadSingleSettings(api: CameraApi) {
@@ -502,12 +505,6 @@ class CameraController(private val app: Application) {
     /** Where prudynt's recorder page is missing (raptor), the agent's recording settings. */
     private val storage get() = config?.optJSONObject("storage")?.takeIf { recorder == null }
 
-    /** The stream the camera records, as set in its recording settings. */
-    val recordStream: Int
-        get() = video?.optInt("channel", 0)
-            ?: storage?.takeUnless { it.isNull("channel") }?.optInt("channel")
-            ?: 0
-
     /** Starts or stops recording; [recordPending] until the camera's state says it happened. */
     fun toggleRecording() {
         val api = api ?: return
@@ -519,7 +516,7 @@ class CameraController(private val app: Application) {
                 if (s.recording) {
                     s.streams.filter { it.recording }.forEach { io { api.stopRecording(it.id) } }
                 } else {
-                    io { api.startRecording(recordStream) }
+                    io { api.startRecording(MAIN_STREAM) }
                 }
                 state = io { api.state() }
             } catch (e: IOException) {
@@ -569,6 +566,29 @@ class CameraController(private val app: Application) {
     fun setSetting(what: String, path: String, key: String, value: Any) = apply(what) {
         if (io { it.setSetting(path, key, value) }) restartNeeded = true
         config = io { it.config() }
+    }
+
+    /** Changes [settings] of the main stream, such as "fps". */
+    fun changeMainStream(what: String, vararg settings: Pair<String, Any>) = apply(what) {
+        for ((key, value) in settings) {
+            if (io { it.setSetting("streams/$MAIN_STREAM/$key", key, value) }) restartNeeded = true
+        }
+        config = io { it.config() }
+        state = io { it.state() }
+    }
+
+    /** Whether the camera starts recording by itself, which it then does from the main stream. */
+    fun setRecordOnBoot(on: Boolean) {
+        if (video != null) {
+            changeRecorder { put("autostart", on); if (on) put("channel", MAIN_STREAM) }
+        } else {
+            apply("Start recording on boot") {
+                if (on) io { it.setSetting("storage/channel", "channel", MAIN_STREAM) }
+                io { it.setSetting("storage/autostart", "autostart", on) }
+                config = io { it.config() }
+                state = io { it.state() }
+            }
+        }
     }
 
     fun setMicrophone(on: Boolean) = apply("Microphone") {
@@ -691,7 +711,7 @@ class CameraController(private val app: Application) {
         launchInSession {
             try {
                 snapshot = io {
-                    val bytes = api.snapshot(0)
+                    val bytes = api.snapshot(MAIN_STREAM)
                     val time = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.ROOT).format(Date())
                     val folder = File(app.cacheDir, "snapshots")
                     // An app it was shared with may still be reading the last one, but hardly an older one.
@@ -774,6 +794,8 @@ class CameraController(private val app: Application) {
     }
 
     companion object {
+        /** The stream that is recorded; the preview shows a smaller one. */
+        const val MAIN_STREAM = 0
         private const val STATE_INTERVAL_MS = 5_000L
         private const val LEAVE_MS = 5_000L
         private const val LEASE_MS = 2_000

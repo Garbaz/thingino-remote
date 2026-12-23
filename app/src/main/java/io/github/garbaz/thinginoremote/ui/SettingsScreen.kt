@@ -103,6 +103,8 @@ import io.github.garbaz.thinginoremote.R
 import io.github.garbaz.thinginoremote.REPOSITORY
 import io.github.garbaz.thinginoremote.SavedCamera
 import io.github.garbaz.thinginoremote.issueUrl
+import io.github.garbaz.thinginoremote.objects
+import java.math.BigDecimal
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -322,6 +324,7 @@ private fun CameraDialog(vm: CameraController, camera: SavedCamera?, onDismiss: 
 @Composable
 private fun RecordingSection(vm: CameraController, video: JSONObject) {
     Section("Recording")
+    QualitySettings(vm)
     val mount = video.optString("mount")
     val mounts = vm.recorder?.optJSONArray("mounts")?.let { a -> List(a.length()) { a.optString(it) } }.orEmpty()
     Setting("Storage mount", "Where the camera writes its recordings.") {
@@ -331,9 +334,8 @@ private fun RecordingSection(vm: CameraController, video: JSONObject) {
             text = { it.ifEmpty { "Select a mount" } },
         ) { vm.changeRecorder { put("mount", it) } }
     }
-    StreamChoice(vm, video.optInt("channel")) { vm.changeRecorder { put("channel", it) } }
     ClipDuration(video.optInt("duration", 60)) { vm.changeRecorder { put("duration", it) } }
-    RecordOnBoot(video.optBoolean("autostart")) { vm.changeRecorder { put("autostart", it) } }
+    RecordOnBoot(video.optBoolean("autostart")) { vm.setRecordOnBoot(it) }
     Toggle("Storage manager", "Deletes the oldest recordings so the storage never runs full.", video.optBoolean("cleanup_enabled")) {
         vm.changeRecorder { put("cleanup_enabled", it) }
     }
@@ -360,15 +362,11 @@ private fun RecordingSection(vm: CameraController, video: JSONObject) {
 @Composable
 private fun StorageSection(vm: CameraController, storage: JSONObject) {
     Section("Recording")
-    StreamChoice(vm, storage.takeUnless { it.isNull("channel") }?.optInt("channel")) {
-        vm.setSetting("Stream to record", "storage/channel", "channel", it)
-    }
+    QualitySettings(vm)
     if (storage.has("duration")) ClipDuration(storage.optInt("duration", 60)) {
         vm.setSetting("Clip duration", "storage/duration", "duration", it)
     }
-    if (storage.has("autostart")) RecordOnBoot(storage.optBoolean("autostart")) {
-        vm.setSetting("Start recording on boot", "storage/autostart", "autostart", it)
-    }
+    if (storage.has("autostart")) RecordOnBoot(storage.optBoolean("autostart")) { vm.setRecordOnBoot(it) }
 }
 
 @Composable
@@ -434,26 +432,55 @@ private fun RestartDialog(vm: CameraController) {
     )
 }
 
-/** Which stream to record, each by its height; none chosen where the camera has no setting yet. */
+/** The quality of the main stream, which is the one recorded. */
 @Composable
-private fun StreamChoice(vm: CameraController, selected: Int?, onSelect: (Int) -> Unit) {
-    val streams = vm.state?.streams.orEmpty().filter { it.enabled }
-    if (streams.isEmpty()) return
-    Setting("Stream to record", below = {
-        Choice(
-            options = streams.map { it.id },
-            selected = selected,
-            label = { id ->
-                val name = when (id) {
-                    0 -> "Main"
-                    1 -> "Sub"
-                    else -> "Stream $id"
-                }
-                "$name ${streams.first { it.id == id }.height}p"
-            },
-        ) { it?.let(onSelect) }
-    })
+private fun QualitySettings(vm: CameraController) {
+    val stream = vm.config?.optJSONArray("streams").objects().firstOrNull { it.optInt("id") == CameraController.MAIN_STREAM } ?: return
+    val sensor = vm.sensor
+    // A file has one format from start to end.
+    CompositionLocalProvider(LocalEnabled provides (LocalEnabled.current && vm.state?.recording != true)) {
+        val size = stream.optInt("width") to stream.optInt("height")
+        if (sensor != null && size.first > 0) Setting("Resolution", RECORDING_INFO) {
+            ValueMenu(
+                options = (sensor.sizes + size).distinct().sortedByDescending { it.second },
+                selected = size,
+                text = { (width, height) -> "$width × $height" },
+            ) { (width, height) -> vm.changeMainStream("Resolution", "width" to width, "height" to height) }
+        }
+        val fps = stream.optInt("fps")
+        if (fps > 0) Setting("Frame rate") {
+            val most = sensor?.fps ?: 30
+            ValueMenu(
+                options = (listOf(5, 10, 15, 20, 25, 30, 60).filter { it <= most } + fps).distinct().sorted(),
+                selected = fps,
+                text = { "$it fps" },
+            ) { vm.changeMainStream("Frame rate", "fps" to it) }
+        }
+        val bitrate = stream.optInt("bitrate")
+        if (bitrate > 0) Setting("Bitrate", "Higher looks better and fills the storage faster: 1 Mbit/s takes about 0.45 GB per hour.") {
+            // raptor counts in bit/s, prudynt in kbit/s.
+            val unit = if (bitrate >= 100_000) 1_000 else 1
+            ValueMenu(
+                options = (listOf(500, 1000, 2000, 3000, 4000, 6000, 8000).map { it * unit } + bitrate).distinct().sorted(),
+                selected = bitrate,
+                text = { "${BigDecimal(it / unit).movePointLeft(3).stripTrailingZeros().toPlainString()} Mbit/s" },
+            ) { vm.changeMainStream("Bitrate", "bitrate" to it) }
+        }
+        val format = stream.optString("format")
+        // The older chips only encode H.264.
+        val model = (vm.connection as? Connection.Connected)?.device?.model.orEmpty()
+        val formats = if (Regex("_t(10|20|21|23)").containsMatchIn(model)) listOf("H264") else listOf("H264", "H265")
+        if (format.isNotEmpty()) Setting("Encoding", "H.265 looks better at the same bitrate, but not every program plays it.") {
+            ValueMenu(
+                options = (formats + format).distinct(),
+                selected = format,
+                text = { it.replace("H26", "H.26") },
+            ) { vm.changeMainStream("Encoding", "format" to it) }
+        }
+    }
 }
+
+private const val RECORDING_INFO = "This and the next three are for recordings and snapshots, not the preview. They cannot be changed while recording."
 
 @Composable
 private fun ImageSection(vm: CameraController, config: JSONObject) {

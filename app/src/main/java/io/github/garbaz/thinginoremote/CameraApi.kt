@@ -40,6 +40,15 @@ data class MotorParams(val pan: Int, val tilt: Int, val continuous: Boolean) {
     val pictureWidth get() = pan * 0.264f
 }
 
+/** What the camera's image sensor delivers at most. */
+data class Sensor(val width: Int, val height: Int, val fps: Int) {
+    /** The sizes to choose from: the sensor's own, and common smaller ones of the same shape. */
+    val sizes: List<Pair<Int, Int>>
+        get() = listOf(width to height) + listOf(2160, 1440, 1080, 720)
+            .filter { it < height && it * width % height == 0 && it * width / height % 16 == 0 }
+            .map { it * width / height to it }
+}
+
 data class Preset(val id: Int, val name: String, val x: Int, val y: Int)
 
 data class Entry(val name: String, val path: String, val size: Long, val time: String, val isDir: Boolean)
@@ -110,6 +119,21 @@ class CameraApi(val http: Http) {
         // Some take the camera long, such as 16 s for the microphone.
         val answer = json("PATCH", agent("/settings/$path"), JSONObject().put(key, value), readTimeoutMs = 60_000)
         return answer.optJSONArray("restart_required")?.let { it.length() > 0 } == true
+    }
+
+    /** The image sensor's size and frame rate, from the kernel; null if it does not tell. */
+    fun sensor(): Sensor? {
+        // One folder per sensor with newer drivers.
+        val folder = listOf("/proc/jz/sensor/sensor0", "/proc/jz/sensor").firstOrNull { number("$it/width") != null } ?: return null
+        val width = number("$folder/width") ?: return null
+        val height = number("$folder/height") ?: return null
+        return Sensor(width, height, number("$folder/fps") ?: number("$folder/max_fps") ?: 30)
+    }
+
+    /** The number in a small file on the camera, whose length it reports as 0 for those of the kernel. */
+    private fun number(path: String): Int? = http.open("GET", filePath(path)).use { response ->
+        if (response.code != 200) return null
+        response.body.readBytes().toString(Charsets.UTF_8).trim().toIntOrNull()?.takeIf { it > 0 }
     }
 
     /** Restarts the camera's streamer; preview and recording stop meanwhile. */
