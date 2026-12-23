@@ -140,7 +140,7 @@ fun CameraScreen(vm: CameraController, onRecordings: () -> Unit, onSettings: () 
                 Column(
                     Modifier.align(Alignment.CenterEnd),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     RecordButton(vm)
                     Snapshot(vm)

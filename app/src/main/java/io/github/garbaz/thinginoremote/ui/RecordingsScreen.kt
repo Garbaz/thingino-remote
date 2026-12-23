@@ -38,6 +38,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -203,23 +204,31 @@ fun RecordingPlayer(vm: CameraController, entry: Entry, snackbar: SnackbarHostSt
     val context = LocalContext.current
     val api = vm.api ?: return
     BackHandler(onBack = onClose)
-    val player = remember(entry) {
-        ExoPlayer.Builder(context, DefaultRenderersFactory(context).setEnableDecoderFallback(true)).build().apply {
+    var position by remember(entry) { mutableLongStateOf(0) }
+    val player = remember(entry, decoderFailed) {
+        ExoPlayer.Builder(context, DefaultRenderersFactory(context).withFallback()).build().apply {
             val uri = Uri.parse("http://${api.http.host}${api.filePath(entry.path)}")
             setMediaSource(ProgressiveMediaSource.Factory(CameraDataSource.Factory(api.http), RecordingExtractor.factory).createMediaSource(MediaItem.fromUri(uri)))
             addListener(object : Player.Listener {
                 override fun onPlayerError(error: PlaybackException) {
                     AppLog.warn("Playback", error, trace = false)
+                    if (error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED && !decoderFailed) {
+                        // Goes on from here with another decoder.
+                        position = currentPosition
+                        decoderFailed = true
+                        return
+                    }
                     vm.message = "Playback: ${(error.cause as? IOException)?.let(vm::describe) ?: error.errorCodeName}"
                 }
             })
+            seekTo(position)
             playWhenReady = true
             prepare()
         }
     }
     DisposableEffect(player) { onDispose { player.release() } }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        AndroidView(factory = { PlayerView(it).apply { this.player = player } }, modifier = Modifier.fillMaxSize())
+        AndroidView(factory = { PlayerView(it) }, update = { it.player = player }, modifier = Modifier.fillMaxSize())
         RoundIcon(
             Icons.AutoMirrored.Filled.ArrowBack, "Back",
             Modifier.windowInsetsPadding(WindowInsets.safeDrawing).padding(12.dp),

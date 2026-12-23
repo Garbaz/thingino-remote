@@ -608,25 +608,25 @@ class CameraController(private val app: Application) {
 
     /** Sends one change; true if it only takes effect once the streamer is restarted. */
     private fun send(api: CameraApi, path: String, value: Any): Boolean {
-        val needed = when (path) {
-            DAY_NIGHT -> { api.setDayNight(value as String); false }
-            PRIVACY -> { api.setPrivacy(value as Boolean); false }
+        // prudynt says that nothing needs a restart, but goes on as before with some settings.
+        val prudynt = config?.optJSONObject("backend")?.optString("name") == "prudynt"
+        when (path) {
+            DAY_NIGHT -> api.setDayNight(value as String)
+            PRIVACY -> api.setPrivacy(value as Boolean)
             RECORD_ON_MOTION -> {
                 val mount = recordMount()
                 val folder = recordRoot().removePrefix(mount).trim('/')
                 // raptor names its files like this.
                 val template = video?.optString("filename")?.ifBlank { null } ?: "%Y-%m-%d/%H/%H-%M-%S"
-                api.setRecordOnMotion(value as Boolean, mount, folder, template)
-                false
+                return api.setRecordOnMotion(value as Boolean, mount, folder, template) && prudynt
             }
             else -> {
                 if (path == RECORD_ON_BOOT && value == true) api.setSetting("storage/channel", "channel", MAIN_STREAM)
-                api.setSetting(path, path.substringAfterLast('/').replace('-', '_'), value)
+                val needed = api.setSetting(path, path.substringAfterLast('/').replace('-', '_'), value)
+                return needed || prudynt && (path.startsWith("streams/") || path.startsWith("audio/"))
             }
         }
-        // prudynt says that nothing needs a restart, but goes on as before with these.
-        val prudynt = config?.optJSONObject("backend")?.optString("name") == "prudynt"
-        return needed || prudynt && listOf("streams/", "audio/", "motion/").any { path.startsWith(it) }
+        return false
     }
 
     private suspend fun reload(api: CameraApi) {

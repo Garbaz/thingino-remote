@@ -28,6 +28,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.rtsp.RtspMediaSource
@@ -39,6 +40,16 @@ import kotlinx.coroutines.delay
 
 /** As much video as evens out how irregularly it arrives. */
 private const val LIVE_BUFFER_MS = 150
+
+/** The phone's own decoder failed while playing: from then on, until the app ends, its software one is used. */
+var decoderFailed by mutableStateOf(false)
+
+/** For a decoder that does not even start, the next one is tried; one that fails later is [decoderFailed]. */
+@OptIn(UnstableApi::class)
+fun DefaultRenderersFactory.withFallback(): DefaultRenderersFactory {
+    if (decoderFailed) setMediaCodecSelector(MediaCodecSelector.PREFER_SOFTWARE)
+    return setEnableDecoderFallback(true)
+}
 
 /** After this long without new pictures, the stream is asked for again: a streamer that ends may leave it silent. */
 private const val STALLED_MS = 6_000
@@ -56,13 +67,9 @@ fun LivePreview(uri: Uri?, expected: Boolean, sound: Boolean, modifier: Modifier
     val context = LocalContext.current
     var error by remember(uri) { mutableStateOf<String?>(null) }
     var failures by remember(uri) { mutableIntStateOf(0) }
-    // A phone's own decoder may not start, for which there is the fallback, or fail later on.
-    var decoderFailed by remember { mutableStateOf(false) }
     val player = remember(uri, sound, decoderFailed) {
         uri ?: return@remember null
-        val renderers = LiveRenderersFactory(context).setEnableDecoderFallback(true)
-        if (decoderFailed) renderers.setMediaCodecSelector(MediaCodecSelector.PREFER_SOFTWARE)
-        ExoPlayer.Builder(context, renderers)
+        ExoPlayer.Builder(context, LiveRenderersFactory(context).withFallback())
             .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(300, 1000, 100, 100).build())
             .build().apply {
                 // Muted, the sound is not even fetched.

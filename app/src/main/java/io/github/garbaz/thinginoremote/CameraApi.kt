@@ -201,9 +201,9 @@ class CameraApi(val http: Http) {
     /**
      * Makes movement in the picture save a clip, or no longer. Thingino's motion detection has outputs, one
      * of which saves to storage; unless that is set up already, its clips go to [folder] on [mount], named
-     * after [template]. The detection itself stays on, as other outputs may use it.
+     * after [template]. The detection itself stays on, as other outputs may use it. True if it was off before.
      */
-    fun setRecordOnMotion(on: Boolean, mount: String, folder: String, template: String) {
+    fun setRecordOnMotion(on: Boolean, mount: String, folder: String, template: String): Boolean {
         if (on) {
             val current = json("GET", "/x/json-config-send2.cgi").optJSONObject("config")?.optJSONObject("storage")
             val storage = JSONObject().put("send_video", true)
@@ -213,7 +213,9 @@ class CameraApi(val http: Http) {
             json("POST", "/x/json-config-send2.cgi", JSONObject().put("config", JSONObject().put("storage", storage)))
         }
         setSetting(MOTION_TO_STORAGE, "enabled", on)
-        if (on) setSetting("motion/enabled", "enabled", true)
+        if (!on || setting("motion/enabled", "enabled") == true) return false
+        setSetting("motion/enabled", "enabled", true)
+        return true
     }
 
     fun setPrivacy(enabled: Boolean) {
