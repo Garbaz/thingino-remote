@@ -1,0 +1,9 @@
+- Find cameras on the network when adding one
+- Tap where the camera should look
+- Exposure, white balance, microphone gain, noise suppression
+- Record button shows only what the camera reports, and reacts faster
+- Recordings by day, with previous and next
+- Select recordings or whole days to download or delete
+- Optionally treat the clips of a continuous recording as one
+- Faster downloads in the background, also after a lost connection
+- Tells when the camera uses another value than you set
