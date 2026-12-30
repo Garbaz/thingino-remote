@@ -43,17 +43,6 @@ The other ways to pan and tilt work with every version.
 Developed with a WUUK Y0510. If something does not work with your camera, please report it with *Report issue* at the
 bottom of the settings, which can include the app's log.
 
-## Recordings on a computer
-
-[tools/thingino-recordings.py](tools/thingino-recordings.py) lists a camera's recordings and fetches them, with their
-clips joined. It needs Python and ffmpeg.
-
-```sh
-export THINGINO_API_KEY=…
-tools/thingino-recordings.py 192.168.1.10                          # list them
-tools/thingino-recordings.py 192.168.1.10 2026-12-26 -o ~/Videos   # fetch those of a day
-```
-
 ## Build
 
 ```sh
