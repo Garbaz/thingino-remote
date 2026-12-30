@@ -175,7 +175,7 @@ fun RecordingsScreen(vm: CameraController, onBack: () -> Unit) {
             } else {
                 IconButton(enabled = !recordings.isNullOrEmpty(), onClick = { selecting = true }) { Icon(Checklist, contentDescription = "Select") }
                 IconToggleButton(join, onCheckedChange = { join = it; vm.settings.joinClips = it }) {
-                    Icon(Layers, contentDescription = "Continuous recordings as one")
+                    Icon(Join, contentDescription = "Continuous recordings as one")
                 }
                 IconButton(onClick = { newestFirst = !newestFirst; vm.settings.newestFirst = newestFirst }) {
                     Icon(
