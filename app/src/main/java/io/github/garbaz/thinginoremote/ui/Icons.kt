@@ -127,5 +127,12 @@ val SelectAll = pathIcon(
         "M15,21h2v-2h-2v2zM15,5h2L17,3h-2v2zM7,17h10L17,7L7,7v10zM9,9h6v6L9,15L9,9z",
 )
 
+/** Material's "layers", which the core icon set lacks. */
+val Layers = pathIcon(
+    "Layers",
+    "M11.99,18.54l-7.37,-5.73L3,14.07l9,7 9,-7 -1.63,-1.27 -7.38,5.74z" +
+        "M12,16l7.36,-5.73L21,9l-9,-7 -9,7 1.63,1.27L12,16z",
+)
+
 private fun pathIcon(name: String, path: String) =
     materialIcon(name) { addPath(addPathNodes(path), fill = SolidColor(Color.Black)) }

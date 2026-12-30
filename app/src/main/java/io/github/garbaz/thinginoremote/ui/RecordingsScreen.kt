@@ -175,7 +175,7 @@ fun RecordingsScreen(vm: CameraController, onBack: () -> Unit) {
             } else {
                 IconButton(enabled = !recordings.isNullOrEmpty(), onClick = { selecting = true }) { Icon(Checklist, contentDescription = "Select") }
                 IconToggleButton(join, onCheckedChange = { join = it; vm.settings.joinClips = it }) {
-                    Icon(Link, contentDescription = "Continuous recordings as one")
+                    Icon(Layers, contentDescription = "Continuous recordings as one")
                 }
                 IconButton(onClick = { newestFirst = !newestFirst; vm.settings.newestFirst = newestFirst }) {
                     Icon(
@@ -355,9 +355,9 @@ private fun DownloadDialog(chosen: List<Recording>, onDismiss: () -> Unit, onDow
                     supportingContent = { OneLine(detail) },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 )
-                option("One file", "All joined", listOf(clips))
-                if (chosen.size in 2..<clips.size) option("${chosen.size} files", "One per recording", chosen.map { it.clips })
                 option("${clips.size} files", "One per clip", clips.map(::listOf))
+                if (chosen.size in 2..<clips.size) option("${chosen.size} files", "One per recording", chosen.map { it.clips })
+                option("One file", "All joined", listOf(clips))
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },

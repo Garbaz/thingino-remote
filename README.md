@@ -15,7 +15,7 @@ cameras, over the local network.
 - **Pan and tilt**, for cameras with motors: draw an arrow to where the camera should look, use it like a joystick, or
   tap arrows; positions can be saved as presets
 - **Recordings**: start and stop them, play them from the camera's storage, or download them to the phone. Clips the
-  camera split a recording into are shown, played and downloaded as one.
+  camera split a recording into can be shown, played and downloaded as one.
 - **Snapshots** at the camera's full resolution, to save or share
 - **Camera settings**: recording quality, recording on boot or on motion, microphone, day/night mode, privacy
   screen and picture

@@ -78,7 +78,7 @@ class Settings(context: Context) {
 
     /** The recordings list shows clips that follow each other without a break as one. */
     var joinClips: Boolean
-        get() = prefs.getBoolean("joinClips", true)
+        get() = prefs.getBoolean("joinClips", false)
         set(v) = prefs.edit { putBoolean("joinClips", v) }
 
     /** How the picture pans and tilts the camera, where the camera can do it. */
