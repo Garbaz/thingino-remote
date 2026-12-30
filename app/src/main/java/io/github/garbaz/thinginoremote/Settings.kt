@@ -76,6 +76,11 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("newestFirst", true)
         set(v) = prefs.edit { putBoolean("newestFirst", v) }
 
+    /** The recordings list shows clips that follow each other without a break as one. */
+    var joinClips: Boolean
+        get() = prefs.getBoolean("joinClips", true)
+        set(v) = prefs.edit { putBoolean("joinClips", v) }
+
     /** How the picture pans and tilts the camera, where the camera can do it. */
     var panControl: PanControl
         get() = PanControl.entries.firstOrNull { it.name == prefs.getString("panControl", null) } ?: PanControl.Aim

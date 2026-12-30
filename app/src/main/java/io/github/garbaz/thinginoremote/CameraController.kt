@@ -1,18 +1,15 @@
 package io.github.garbaz.thinginoremote
 
 import android.app.Application
-import android.content.ContentValues
 import android.net.Uri
 import android.os.Environment
 import android.os.SystemClock
 import android.provider.MediaStore
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.File
 import java.io.IOException
-import java.io.OutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -222,6 +219,7 @@ class CameraController(private val app: Application) {
         // Changes survive a lost connection, but are for one camera.
         if (next != apiCamera) changes = emptyMap()
         leave(next)
+        reportedRoot = null
         state = null; recording = null; expected = emptyMap(); position = null; motors = null; presets = emptyList(); config = null; recorder = null
         micEnabled = null; motionSensitivity = null; recordOnMotion = null; sensor = null
         restartNeeded = false; takingSnapshot = false
@@ -749,13 +747,17 @@ class CameraController(private val app: Application) {
 
     // Recordings
 
+    /** The recordings folder in the camera's own words, once asked for. */
+    private var reportedRoot: String? = null
+
     /** Where the camera writes recordings: the recorder's mount (else the first one) plus its device path. */
     private fun recordMount(): String =
         video?.optString("mount")?.takeIf { it.isNotBlank() }
             ?: recorder?.optJSONArray("mounts")?.optString(0)?.takeIf { it.isNotBlank() }
             ?: DEFAULT_MOUNT
 
-    fun recordRoot(): String {
+    private fun recordRoot(): String {
+        reportedRoot?.let { return it }
         storage?.optStringOrNull("device_path")?.let { return it.trimEnd('/') }
         val mount = recordMount()
         val hostname = (connection as? Connection.Connected)?.device?.hostname.orEmpty()
@@ -763,58 +765,50 @@ class CameraController(private val app: Application) {
         return if (sub.isEmpty()) mount.trimEnd('/') else "${mount.trimEnd('/')}/$sub"
     }
 
-    /**
-     * Every file below [recordRoot], in whatever folders the recorder's file name template makes, sorted
-     * by path: with the usual date and time names, that is by time.
-     */
-    suspend fun recordings(): List<Entry> = io {
+    /** Every file below [recordRoot], in whatever folders the recorder's file name template makes. */
+    suspend fun clips(): List<Clip> = io {
         val api = api ?: throw IOException("Not connected")
-        val files = mutableListOf<Entry>()
-        val pending = ArrayDeque(listOf(recordRoot() to 0))
-        while (pending.isNotEmpty()) {
-            val (dir, depth) = pending.removeFirst()
-            for (entry in api.list(dir)) {
+        reportedRoot = api.recordRoot()
+        val root = recordRoot()
+        api.files(root)?.let { return@io it }
+        // Folder by folder, without the times the clips ended.
+        val found = mutableListOf<Clip>()
+        val folders = ArrayDeque(listOf(root to 0))
+        while (folders.isNotEmpty()) {
+            val (folder, depth) = folders.removeFirst()
+            for (entry in api.list(folder)) {
                 when {
-                    !entry.isDir -> files += entry
+                    !entry.isDir -> found += Clip(entry.path, entry.size, null)
                     // Deep enough for any sensible template.
-                    depth < MAX_DEPTH -> pending += entry.path to depth + 1
+                    depth < MAX_DEPTH -> folders += entry.path to depth + 1
                 }
             }
         }
-        files.distinctBy { it.path }.sortedBy { it.path }
+        found.distinctBy { it.path }
     }
 
-    suspend fun delete(path: String) = io { (api ?: throw IOException("Not connected")).delete(path) }
-
-    /** The recordings being downloaded, by path, with the share of each that has arrived. */
-    val downloads = mutableStateMapOf<String, Float>()
-
-    /** Copies a recording to Movies/[DOWNLOAD_FOLDER] on the phone, its progress in [downloads]. */
-    fun download(entry: Entry) {
-        val api = api ?: return
-        if (entry.path in downloads) return
-        downloads[entry.path] = 0f
-        // The camera's name and the path below its recordings folder tell recordings apart.
-        val device = (connection as? Connection.Connected)?.device?.hostname
-        val name = listOfNotNull(device, entry.path.removePrefix(recordRoot()).trim('/')).joinToString("_").replace('/', '_')
-        scope.launch {
-            try {
-                io {
-                    saveMedia(
-                        MediaStore.Video.Media.EXTERNAL_CONTENT_URI, name, "video/mp4", Environment.DIRECTORY_MOVIES,
-                    ) { out ->
-                        CameraFile(api.http, api.filePath(entry.path)).copyTo(out) { copied ->
-                            if (entry.size > 0) downloads[entry.path] = (copied.toFloat() / entry.size).coerceAtMost(1f)
-                        }
-                    }
-                }
-                message = "Saved ${entry.name} to Movies/$DOWNLOAD_FOLDER"
-            } catch (e: IOException) {
-                fail("Download", e)
-            } finally {
-                downloads.remove(entry.path)
-            }
+    /** Deletes [clips] from the camera one by one, telling [deleted] each that is gone; ends at the first that fails. */
+    suspend fun delete(clips: List<Clip>, deleted: (Clip) -> Unit) {
+        val api = api ?: throw IOException("Not connected")
+        for (clip in clips) {
+            io { api.delete(clip.path) }
+            deleted(clip)
         }
+    }
+
+    /** A path as it is below the recordings folder. */
+    fun belowRecordings(path: String) = path.removePrefix(recordRoot()).trim('/').ifEmpty { path }
+
+    /** The folder that sets the recordings of one kind apart, such as raptor's "clips"; null for none. */
+    fun kindOf(clip: Clip): String? = belowRecordings(clip.path).split('/').dropLast(1)
+        .filter { folder -> folder.none(Char::isDigit) }.joinToString("/").ifEmpty { null }
+
+    val downloads = Downloads(app, scope, this)
+
+    /** Copies recordings to Movies/[DOWNLOAD_FOLDER] on the phone, each list of clips as one file. */
+    fun download(files: List<List<Clip>>) {
+        val api = api ?: return
+        downloads.add(api, (connection as? Connection.Connected)?.device?.hostname.orEmpty(), recordRoot(), files)
     }
 
     // Snapshots
@@ -854,33 +848,14 @@ class CameraController(private val app: Application) {
         scope.launch {
             try {
                 io {
-                    saveMedia(
-                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI, picture.name, "image/jpeg", Environment.DIRECTORY_PICTURES,
-                    ) { out -> picture.inputStream().use { it.copyTo(out) } }
+                    PendingMedia(
+                        app, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, picture.name, "image/jpeg", Environment.DIRECTORY_PICTURES,
+                    ).write { out -> picture.inputStream().use { it.copyTo(out) } }
                 }
                 message = "Saved to Pictures/$DOWNLOAD_FOLDER"
             } catch (e: IOException) {
                 fail("Snapshot", e)
             }
-        }
-    }
-
-    /** Writes a new file into the phone's shared media, visible to other apps once complete. */
-    private fun saveMedia(collection: Uri, name: String, type: String, folder: String, write: (OutputStream) -> Unit) {
-        val resolver = app.contentResolver
-        val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-            put(MediaStore.MediaColumns.MIME_TYPE, type)
-            put(MediaStore.MediaColumns.RELATIVE_PATH, "$folder/$DOWNLOAD_FOLDER")
-            put(MediaStore.MediaColumns.IS_PENDING, 1)
-        }
-        val uri = resolver.insert(collection, values) ?: throw IOException("Cannot create the file")
-        try {
-            resolver.openOutputStream(uri)!!.use(write)
-            resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
-        } catch (e: Exception) {
-            resolver.delete(uri, null, null)
-            throw e
         }
     }
 

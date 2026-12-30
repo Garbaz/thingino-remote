@@ -1,5 +1,7 @@
 package io.github.garbaz.thinginoremote
 
+import android.util.Base64
+import java.time.LocalDateTime
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
@@ -157,6 +159,13 @@ class CameraApi(val http: Http) {
             throw e
         }
         return answer.opt("active") as? Boolean ?: throw NoDataException("recording")
+    }
+
+    /** The folder recordings are in, as the camera works it out from its settings; null if it does not tell. */
+    fun recordRoot(): String? = try {
+        json("GET", agent("/runtime/recording")).optStringOrNull("record_root")?.trimEnd('/')?.ifEmpty { null }
+    } catch (e: AnswerException) {
+        null
     }
 
     /** Records until stopped, in files of the configured length. */
@@ -325,6 +334,33 @@ class CameraApi(val http: Http) {
             )
         }
 
+    /**
+     * All files below [folder] with their exact times, which [list] has only to the minute, in one quick answer.
+     * This uses the page the web interface runs its commands with; null where there is none.
+     */
+    fun files(folder: String): List<Clip>? {
+        val quoted = "'" + folder.replace("'", "'\\''") + "'"
+        val command = "find $quoted -type f -exec stat -c '%y|%s|%n' {} +"
+        // The page takes the Base64 as it is, not URL-encoded.
+        val query = Base64.encodeToString(command.toByteArray(), Base64.NO_WRAP)
+        val text = try {
+            http.request("GET", "/x/run.cgi?cmd=$query").toString(Charsets.UTF_8)
+        } catch (e: HttpException) {
+            if (e.code == 404) return null else throw e
+        }
+        if (!text.startsWith("<b># ")) return null
+        // It ends with a prompt if all went well, and with the error otherwise.
+        if (!text.trimEnd().endsWith("<b># </b>")) {
+            // Before the first recording, the camera has not made its folder yet.
+            if ("No such file" in text && FILE.find(text) == null) return emptyList()
+            throw AnswerException(text.lines().firstOrNull { it.startsWith("find: ") || it.startsWith("stat: ") } ?: "The list of files is not complete")
+        }
+        return FILE.findAll(text).map {
+            val (date, time, size, path) = it.destructured
+            Clip(path, size.toLong(), LocalDateTime.parse("${date}T$time"))
+        }.toList()
+    }
+
     fun delete(path: String) {
         http.request("POST", "/x/tool-file-manager.cgi?rm=${enc(path)}", ByteArray(0))
     }
@@ -333,6 +369,9 @@ class CameraApi(val http: Http) {
     fun filePath(path: String) = "/x/tool-file-manager.cgi?play=${enc(path)}"
 
     companion object {
+        /** Such as "2026-12-30 13:54:34.000000000 +0100|15231868|/mnt/mmcblk0p1/…"; the times are the camera's local ones. */
+        private val FILE = Regex("^(\\d{4}-\\d{2}-\\d{2}) (\\d{2}:\\d{2}:\\d{2})[^|\\n]*\\|(\\d+)\\|(/[^\\n]*)$", RegexOption.MULTILINE)
+
         private const val MOTION_TO_STORAGE = "motion/outputs/send2/storage"
 
         fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")

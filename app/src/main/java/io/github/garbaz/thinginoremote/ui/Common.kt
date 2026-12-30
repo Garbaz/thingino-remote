@@ -26,6 +26,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -35,7 +36,7 @@ import kotlinx.coroutines.flow.filterNotNull
 
 /**
  * The page the screens besides the camera share; back (arrow, gesture or button) leaves it. [loading]
- * shows a bar under the title while the page waits for the camera.
+ * shows a bar under the title while the page waits for the camera; [navigation] is the arrow's icon.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -44,6 +45,7 @@ fun Page(
     onBack: () -> Unit,
     actions: @Composable RowScope.() -> Unit = {},
     loading: Boolean = false,
+    navigation: ImageVector = Icons.AutoMirrored.Filled.ArrowBack,
     snackbar: SnackbarHostState? = null,
     floatingButton: @Composable () -> Unit = {},
     content: @Composable (PaddingValues) -> Unit,
@@ -58,7 +60,7 @@ fun Page(
                     title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     navigationIcon = {
                         IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                            Icon(navigation, contentDescription = "Back")
                         }
                     },
                     actions = actions,

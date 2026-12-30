@@ -329,6 +329,50 @@ class CameraControllerTest {
     }
 
     @Test
+    fun listsTheFilesWithTheirTimesOrAtLeastTheFiles() {
+        val path = "/mnt/card/2026/12/30/10-00-00.mp4"
+        var page = "<b># find</b>\n2026-12-30 10:01:00.000000000 +0100|12|$path\n<b># </b>\n"
+        controller.saveCamera(null, camera {
+            when {
+                "run.cgi" in it -> page
+                "/runtime/recording" in it -> """{"active":false,"record_root":"/mnt/card"}"""
+                "cd=/mnt/card&" in it -> """{"entries":[{"name":"2026","path":"/mnt/card/2026","size":"-","is_dir":true}]}"""
+                "cd=/mnt/card/2026&" in it -> """{"entries":[{"name":"x","path":"$path","size":"12","is_dir":false}]}"""
+                else -> normal(it)
+            }
+        }, "key")
+        until("connected", ::connected)
+        fun clips() = kotlinx.coroutines.runBlocking { runCatching { controller.clips() } }
+        assertEquals(listOf(Clip(path, 12, java.time.LocalDateTime.of(2026, 12, 30, 10, 1))), clips().getOrThrow())
+        // Cut off: better an error than half of the recordings.
+        page = page.substringBeforeLast("<b>")
+        assertTrue(clips().isFailure)
+        page = "<b># find</b>\nfind: /mnt/card: No such file or directory\n\nEXIT CODE: 0\n"
+        assertEquals(emptyList<Clip>(), clips().getOrThrow())
+        page = missing
+        assertEquals(listOf(Clip(path, 12, null)), clips().getOrThrow())
+    }
+
+    @Test
+    fun deletesExactlyTheChosenAndStopsAtAFailure() {
+        val sent = java.util.Collections.synchronizedList(mutableListOf<String>())
+        controller.saveCamera(null, camera {
+            Regex("^POST .*[?]rm=([^&]*)").find(it)?.let { rm -> sent += rm.groupValues[1] }
+            normal(it)
+        }, "key")
+        until("connected", ::connected)
+        val clips = listOf("/r/a b&c.mp4", "/r/d.mp4", "/r/e.mp4").map { Clip(it, 1, null) }
+        val gone = mutableListOf<Clip>()
+        kotlinx.coroutines.runBlocking { controller.delete(clips.take(2)) { gone += it } }
+        assertEquals(clips.take(2), gone)
+        // The fake camera's regex ends at the "&" within the first name.
+        assertEquals(listOf("/r/a b", "/r/d.mp4"), sent)
+        servers.forEach { it.close() }
+        assertTrue(kotlinx.coroutines.runBlocking { runCatching { controller.delete(clips.drop(2)) { gone += it } } }.isFailure)
+        assertEquals(2, gone.size)
+    }
+
+    @Test
     fun sizesFitTheSensor() {
         controller.saveCamera(null, camera {
             when {

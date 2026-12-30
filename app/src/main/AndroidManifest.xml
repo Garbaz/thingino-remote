@@ -6,6 +6,13 @@
     <!-- Android 17 and later: the local network, where the camera is, needs this as well. -->
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
 
+    <!-- Downloads go on in the background, with a notification that shows their progress. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+
     <!-- allowBackup: the API keys, which give full access to the cameras, stay on the phone.
          usesCleartextTraffic: Thingino serves plain HTTP on the local network. -->
     <application
@@ -28,6 +35,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <service
+            android:name=".DownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <!-- Hands snapshots to the apps they are shared with. -->
         <provider
