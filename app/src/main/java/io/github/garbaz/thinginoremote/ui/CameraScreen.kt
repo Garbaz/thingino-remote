@@ -55,6 +55,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -73,6 +74,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
@@ -83,7 +85,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.center
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.toOffset
 import io.github.garbaz.thinginoremote.CameraController
 import io.github.garbaz.thinginoremote.Connection
 import io.github.garbaz.thinginoremote.PanControl
@@ -91,9 +95,12 @@ import io.github.garbaz.thinginoremote.Preset
 import io.github.garbaz.thinginoremote.Step
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlinx.coroutines.delay
 
 val RecordRed = Color(0xFFE53935)
 val Scrim = Color(0x99000000)
+
+private const val TAP_SHOWN_MS = 600L
 
 /**
  * The camera as a phone's camera app shows it: the preview fills the screen and the controls float over
@@ -122,7 +129,10 @@ fun CameraScreen(vm: CameraController, onRecordings: () -> Unit, onSettings: () 
             if (connected) {
                 when (vm.panControlNow) {
                     PanControl.Arrows -> PanTilt(vm)
-                    PanControl.Aim -> ArrowDrag(onRelease = { v -> vm.aim(v.x / size.width, -v.y / size.width) })
+                    PanControl.Aim -> ArrowDrag(
+                        onRelease = { v -> vm.aim(v.x / size.width, -v.y / size.width) },
+                        tapFromMiddle = true,
+                    )
                     PanControl.Joystick -> ArrowDrag(
                         onChange = { v ->
                             // Full speed at half the picture's height.
@@ -284,26 +294,45 @@ fun RoundIcon(icon: ImageVector, label: String, modifier: Modifier = Modifier, e
 /**
  * Draws an arrow from where a finger goes down on the picture to where it drags to. The arrow goes to
  * [onChange] as it changes and to [onRelease] once the finger lifts; [onEnd] comes in any case, also when
- * the gesture is cut off, as by leaving the screen.
+ * the gesture is cut off, as by leaving the screen. With [tapFromMiddle], a tap draws one from the middle
+ * of the picture to where it was.
  */
 @Composable
 private fun ArrowDrag(
     onChange: PointerInputScope.(Offset) -> Unit = {},
     onRelease: PointerInputScope.(Offset) -> Unit = {},
     onEnd: () -> Unit = {},
+    tapFromMiddle: Boolean = false,
 ) {
     val change by rememberUpdatedState(onChange)
     val release by rememberUpdatedState(onRelease)
     val finish by rememberUpdatedState(onEnd)
     var start by remember { mutableStateOf<Offset?>(null) }
     var end by remember { mutableStateOf(Offset.Zero) }
+    // Drawn for a moment, so one sees what the tap did.
+    var tap by remember { mutableStateOf<Offset?>(null) }
+    LaunchedEffect(tap) {
+        if (tap == null) return@LaunchedEffect
+        delay(TAP_SHOWN_MS)
+        tap = null
+    }
     Canvas(
-        Modifier.fillMaxSize().pointerInput(Unit) {
+        Modifier.fillMaxSize().pointerInput(tapFromMiddle) {
             awaitEachGesture {
                 val down = awaitFirstDown()
                 // Moved past the touch slop, it is a drag; the arrow still starts where the finger went down.
                 val moved = awaitTouchSlopOrCancellation(down.id) { event, _ -> event.consume() }
-                    ?: return@awaitEachGesture
+                if (moved == null) {
+                    // Lifted before that, it is a tap, unless something else took the gesture.
+                    val lifted = currentEvent.changes.firstOrNull { it.id == down.id }
+                    if (tapFromMiddle && lifted != null && lifted.changedToUp()) {
+                        lifted.consume()
+                        tap = down.position
+                        release(down.position - size.center.toOffset())
+                    }
+                    return@awaitEachGesture
+                }
+                tap = null
                 start = down.position
                 end = moved.position
                 try {
@@ -321,10 +350,11 @@ private fun ArrowDrag(
             }
         },
     ) {
-        val from = start ?: return@Canvas
+        val from = start ?: if (tap != null) center else return@Canvas
+        val to = if (start != null) end else tap ?: return@Canvas
         // A soft shadow under the white keeps the arrow visible on a bright picture.
-        drawArrow(from, end, Color.Black.copy(alpha = 0.4f), 8.dp.toPx())
-        drawArrow(from, end, Color.White, 4.dp.toPx())
+        drawArrow(from, to, Color.Black.copy(alpha = 0.4f), 8.dp.toPx())
+        drawArrow(from, to, Color.White, 4.dp.toPx())
     }
 }
 
