@@ -22,11 +22,7 @@ data class CameraState(
     val streams: List<Stream>,
     val dayNightRunning: String?,
     val privacy: Boolean,
-    /** The file being written, if a recording runs. */
-    val recordingPath: String?,
-) {
-    val recording get() = streams.any { it.recording }
-}
+)
 
 data class Position(val x: Int, val y: Int, val moving: Boolean)
 
@@ -97,7 +93,6 @@ class CameraApi(val http: Http) {
             streams = streams,
             dayNightRunning = optJSONObject("daynight")?.optStringOrNull("running_mode"),
             privacy = optJSONObject("privacy")?.optBoolean("enabled") ?: false,
-            recordingPath = optJSONObject("recording")?.optStringOrNull("current_path"),
         )
     }
 
@@ -150,6 +145,18 @@ class CameraApi(val http: Http) {
         val jpeg = bytes.size > 2 && bytes[0] == 0xff.toByte() && bytes[1] == 0xd8.toByte()
         if (!jpeg) throw NoDataException(path).also { AppLog.warn(it.message.orEmpty()) }
         return bytes
+    }
+
+    /** Whether the camera records now. This is quick, while [state] takes the camera several seconds. */
+    fun recording(): Boolean {
+        val answer = try {
+            json("GET", agent("/runtime/recording"))
+        } catch (e: HttpException) {
+            // Firmware whose agent only has the state as a whole.
+            if (e.code == 404) return state().streams.any { it.recording }
+            throw e
+        }
+        return answer.opt("active") as? Boolean ?: throw NoDataException("recording")
     }
 
     /** Records until stopped, in files of the configured length. */

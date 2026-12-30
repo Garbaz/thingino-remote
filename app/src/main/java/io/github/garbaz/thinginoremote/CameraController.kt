@@ -92,6 +92,9 @@ class CameraController(private val app: Application) {
     var state by mutableStateOf<CameraState?>(null); private set
     var position by mutableStateOf<Position?>(null); private set
 
+    /** Whether the camera records, as it last said itself; null while that is not known. */
+    var recording by mutableStateOf<Boolean?>(null); private set
+
     /** Null until known, and where the camera has none. */
     var motors by mutableStateOf<MotorParams?>(null); private set
     var presets by mutableStateOf<List<Preset>>(emptyList()); private set
@@ -219,7 +222,7 @@ class CameraController(private val app: Application) {
         // Changes survive a lost connection, but are for one camera.
         if (next != apiCamera) changes = emptyMap()
         leave(next)
-        state = null; position = null; motors = null; presets = emptyList(); config = null; recorder = null
+        state = null; recording = null; expected = emptyMap(); position = null; motors = null; presets = emptyList(); config = null; recorder = null
         micEnabled = null; motionSensitivity = null; recordOnMotion = null; sensor = null
         restartNeeded = false; takingSnapshot = false
         previewUri = null; previewKnown = false
@@ -274,14 +277,23 @@ class CameraController(private val app: Application) {
         this.visible = visible
         poller?.cancel()
         poller = null
-        if (!visible) return
+        if (!visible) {
+            // Until the camera is asked again, it may start or stop.
+            recording = null
+            return
+        }
         poller = scope.launch {
             var lastState = 0L
+            var lastRecording = 0L
             while (isActive) {
                 if (connection is Connection.Connected) {
-                    // The state takes the camera about 2 s to put together; the position is quick.
                     val now = SystemClock.elapsedRealtime()
-                    if (now - lastState >= STATE_INTERVAL_MS) {
+                    if (recording == null || now - lastRecording >= RECORDING_INTERVAL_MS) {
+                        lastRecording = now
+                        pollRecording()
+                    }
+                    // The state keeps the camera busy for several seconds; the rest is quick.
+                    if (state == null || now - lastState >= STATE_INTERVAL_MS) {
                         lastState = now
                         poll({ it.state() }) { state = it }
                     }
@@ -298,13 +310,15 @@ class CameraController(private val app: Application) {
     private var pollError: String? = null
 
     /** Reads [fetch] from the current camera into [apply]; without an answer, the connection is lost. */
-    private suspend fun <T> poll(fetch: (CameraApi) -> T, apply: (T) -> Unit) {
+    private suspend fun <T> poll(fetch: (CameraApi) -> T, failed: () -> Unit = {}, apply: (T) -> Unit) {
         val api = api ?: return
         try {
             val value = io { fetch(api) }
             if (this.api === api) apply(value)
         } catch (e: AnswerException) {
-            if (this.api !== api || e.message == pollError) return
+            if (this.api !== api) return
+            failed()
+            if (e.message == pollError) return
             if (e is HttpException && e.code == 401) {
                 connection = Connection.Failed(describe(e))
                 return
@@ -314,6 +328,25 @@ class CameraController(private val app: Application) {
         } catch (e: IOException) {
             if (this.api === api) connection = Connection.Failed(describe(e))
         }
+    }
+
+    /** How often recording was started or stopped here: an answer from before says nothing about after. */
+    private var toggles = 0
+
+    private suspend fun pollRecording() {
+        if (recordPending) return
+        val asked = toggles
+        val before = recording
+        poll({
+            val now = it.recording()
+            // Between two files of a recording, the camera reports none for a moment.
+            if (!now && before == true) {
+                Thread.sleep(SPLIT_MS)
+                it.recording()
+            } else {
+                now
+            }
+        }, failed = { if (asked == toggles) recording = null }) { if (asked == toggles) recording = it }
     }
 
     /** The stream the preview shows: the substream, or where that is off the first there is. */
@@ -525,22 +558,32 @@ class CameraController(private val app: Application) {
     /** Where prudynt's recorder page is missing (raptor), the agent's recording settings. */
     private val storage get() = config?.optJSONObject("storage")?.takeIf { recorder == null }
 
-    /** Starts or stops recording; [recordPending] until the camera's state says it happened. */
+    /**
+     * Starts or stops recording; [recordPending] until the camera itself says that it happened. It
+     * accepts the command before it carries it out, so that answer alone means nothing.
+     */
     fun toggleRecording() {
         val api = api ?: return
-        val s = state ?: return
+        val was = recording ?: return
         if (recordPending) return
         recordPending = true
+        toggles++
+        val what = if (was) "Stop recording" else "Start recording"
         launchInSession {
             try {
-                if (s.recording) {
-                    s.streams.filter { it.recording }.forEach { io { api.stopRecording(it.id) } }
-                } else {
-                    io { api.startRecording(MAIN_STREAM) }
+                io { if (was) api.stopRecording(MAIN_STREAM) else api.startRecording(MAIN_STREAM) }
+                val end = SystemClock.elapsedRealtime() + CONFIRM_MS
+                var now = io { api.recording() }
+                while (now == was && SystemClock.elapsedRealtime() < end) {
+                    delay(CONFIRM_INTERVAL_MS)
+                    now = io { api.recording() }
                 }
-                state = io { api.state() }
+                recording = now
+                if (now == was) message = "$what: The camera ${if (was) "is still recording" else "is not recording"}"
             } catch (e: IOException) {
-                fail("${if (s.recording) "Stop" else "Start"} recording", e)
+                // It may have happened or not: the next poll tells.
+                recording = null
+                fail(what, e)
             } finally {
                 if (this@CameraController.api === api) recordPending = false
             }
@@ -580,8 +623,7 @@ class CameraController(private val app: Application) {
                     if (io(send)) restart = true
                     done = done + paths
                 } catch (e: AnswerException) {
-                    val name = paths.first().substringAfterLast('/').replace('-', ' ').replace('_', ' ')
-                    fail(name.replaceFirstChar(Char::uppercase), e)
+                    fail(settingName(paths.first()), e)
                 }
                 val (recorder, others) = changes.entries.partition { it.key.startsWith(RECORDER) }
                 // The recorder's settings are saved as a whole.
@@ -592,18 +634,64 @@ class CameraController(private val app: Application) {
                     attempt(recorder.map { it.key }.toSet()) { api.saveRecorder(form); false }
                 }
                 for ((path, value) in others) attempt(setOf(path)) { send(api, path, value) }
+                expected = expected + changes.filterKeys { it in done }
                 if (restart) {
                     // That would end a recording, so it is asked for.
-                    if (state?.recording == true) restartNeeded = true else part("Restart") { api.restartStreamer() }
+                    val idle = part("Recording") { api.recording() } == false
+                    if (idle) part("Restart") { api.restartStreamer() } else restartNeeded = true
                 }
                 reload(api)
                 changes = changes - done
+                checkExpected()
             } catch (e: IOException) {
                 fail("Settings", e)
             } finally {
                 if (this@CameraController.api === api) applying = false
             }
         }
+    }
+
+    /** What the camera accepted, by path, and may still not do; see [checkExpected]. */
+    private var expected = emptyMap<String, Any>()
+
+    /**
+     * Says which settings the camera accepted but does not have now. It does so without an error, for
+     * example with a frame rate that is too high for its encoder at the chosen resolution.
+     */
+    private fun checkExpected() {
+        // Some only show their effect after the restart.
+        if (restartNeeded) return
+        val different = expected.mapNotNull { (path, value) ->
+            val now = reported(path) ?: return@mapNotNull null
+            val same = if (now is Number && value is Number) now.toDouble() == value.toDouble() else now == value
+            if (same) null else "${settingName(path)}: The camera uses $now instead of $value"
+        }
+        expected = emptyMap()
+        if (different.isEmpty()) return
+        different.forEach { AppLog.warn(it) }
+        // Not in place of an error, which says more.
+        if (message == null) message = different.joinToString("\n")
+    }
+
+    /** What the camera last reported for a path of [change]; null if it does not say. */
+    private fun reported(path: String): Any? {
+        val (section, name) = path.substringBefore('/') to path.substringAfterLast('/').replace('-', '_')
+        return when {
+            path == RECORD_ON_MOTION -> recordOnMotion
+            path == PRIVACY -> config?.optJSONObject("privacy")?.opt("enabled")
+            path == DAY_NIGHT -> config?.optJSONObject("daynight")?.opt("force_mode")
+            path == "motion/sensitivity" -> motionSensitivity
+            path == "audio/mic-enabled" -> micEnabled
+            path.startsWith(RECORDER) -> video?.opt(path.removePrefix(RECORDER))
+            section == "streams" -> config?.optJSONArray("streams").objects()
+                .firstOrNull { it.optInt("id").toString() == path.split('/')[1] }?.opt(name)
+            else -> config?.optJSONObject(section)?.opt(name)
+        }.takeUnless { it == JSONObject.NULL }
+    }
+
+    private fun settingName(path: String) = when (val name = path.substringAfterLast('/').replace('-', ' ').replace('_', ' ')) {
+        "fps" -> "Frame rate"
+        else -> name.replaceFirstChar(Char::uppercase)
     }
 
     /** Sends one change; true if it only takes effect once the streamer is restarted. */
@@ -650,6 +738,7 @@ class CameraController(private val app: Application) {
             try {
                 part("Restart") { api.restartStreamer() }
                 reload(api)
+                checkExpected()
             } catch (e: IOException) {
                 fail("Restart", e)
             } finally {
@@ -832,7 +921,13 @@ class CameraController(private val app: Application) {
         const val RECORDER = "recorder/"
 
         const val RECORD_ON_BOOT = "storage/autostart"
-        private const val STATE_INTERVAL_MS = 5_000L
+        private const val STATE_INTERVAL_MS = 30_000L
+        private const val RECORDING_INTERVAL_MS = 3_000L
+        private const val SPLIT_MS = 300L
+
+        /** How long the camera may take to start or stop recording, and how often it is asked meanwhile. */
+        private const val CONFIRM_MS = 15_000L
+        private const val CONFIRM_INTERVAL_MS = 200L
         private const val LEAVE_MS = 5_000L
         private const val LEASE_MS = 2_000
         private const val RENEW_MS = 250L

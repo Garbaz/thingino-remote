@@ -28,6 +28,7 @@ class CameraControllerTest {
     private val answers = mapOf(
         "/device" to """{"name":"cam","hostname":"cam","model":"m","software":{"firmware_version":"1"}}""",
         "/state" to """{"streams":[{"id":0,"enabled":true,"width":1920,"height":1080,"rtsp_url":"rtsp://u:p@h/ch0"}]}""",
+        "/runtime/recording" to """{"active":false}""",
         "/config" to """{"image":{"brightness":128},"storage":{"channel":0}}""",
         "json-motor-params" to """{"steps_pan":100,"steps_tilt":50}""",
         "d=j" to """{"code":200,"message":{"x":1,"y":2,"busy":false,"continuous":false}}""",
@@ -114,6 +115,57 @@ class CameraControllerTest {
             assertFalse("$part answering $answer:\n${AppLog.lines}", AppLog.lines.any { "Unexpected error" in it })
             assertTrue("$part answering $answer: ${controller.connection}", connected())
         }
+    }
+
+    @Test
+    fun recordingIsWhatTheCameraSays() {
+        var asked = 0
+        var active = false
+        var starting = -1
+        controller.saveCamera(null, camera {
+            when {
+                it.startsWith("POST") && "record" in it -> "{\"status\":\"accepted\"}".also { starting = 0 }
+                "/runtime/recording" in it -> {
+                    asked++
+                    // Accepted at once, but it takes the camera a while.
+                    if (starting >= 0 && ++starting == 4) active = !active
+                    """{"active":$active}"""
+                }
+                else -> normal(it)
+            }
+        }, "key")
+        until("connected", ::connected)
+        assertNull(controller.recording)
+        controller.toggleRecording()
+        assertFalse("nothing to toggle while it is not known", controller.recordPending)
+        controller.setUiVisible(true)
+        until("known") { controller.recording != null }
+        assertEquals(false, controller.recording)
+        controller.toggleRecording()
+        until("started") { assertTrue(controller.recordPending == (controller.recording == false)); controller.recording == true }
+        // Stopped by someone else.
+        active = false
+        until("stopped") { controller.recording == false }
+        controller.setUiVisible(false)
+        assertNull(controller.recording)
+        assertTrue(asked > 5)
+    }
+
+    @Test
+    fun aSettingTheCameraTakesButDoesNotUseIsReported() {
+        controller.saveCamera(null, camera {
+            when {
+                "/config" in it -> """{"streams":[{"id":0,"fps":25,"height":1440}]}"""
+                it.startsWith("PATCH") -> "{}"
+                else -> normal(it)
+            }
+        }, "key")
+        until("config") { controller.config != null }
+        controller.change("streams/0/fps", 30, 25)
+        controller.change("streams/0/height", 1440, 1080)
+        controller.applyChanges()
+        until("applied") { !controller.applying }
+        assertEquals("Frame rate: The camera uses 25 instead of 30", controller.message)
     }
 
     @Test

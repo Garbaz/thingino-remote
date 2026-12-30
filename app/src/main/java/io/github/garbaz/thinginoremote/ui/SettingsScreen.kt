@@ -477,7 +477,7 @@ private fun QualitySettings(vm: CameraController) {
     val raptor = vm.config?.optJSONObject("backend")?.optString("name") == "raptor"
     val path = "streams/${CameraController.MAIN_STREAM}/"
     // A file has one format from start to end.
-    val recording = vm.state?.recording == true
+    val recording = vm.recording == true
     fun info(text: String) = if (recording) "$text\n\nStop the recording to change this." else text
     CompositionLocalProvider(LocalEnabled provides (LocalEnabled.current && !recording)) {
         val size = stream.optInt("width") to stream.optInt("height")

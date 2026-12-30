@@ -1,6 +1,11 @@
 package io.github.garbaz.thinginoremote.ui
 
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -64,6 +69,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerInputScope
@@ -395,30 +401,42 @@ private fun Arrow(dx: Int, dy: Int, modifier: Modifier, onPress: () -> Unit, onR
 }
 
 /**
- * Starts and stops recording on the camera: a circle while idle, a square while recording. While the
- * camera has not answered yet, a progress indicator runs around the ring.
+ * Starts and stops recording on the camera: a circle while idle, a pulsating square while recording. While
+ * the camera has not said which it is, or not confirmed a change, a progress indicator runs around the ring.
  */
 @Composable
 private fun RecordButton(vm: CameraController) {
-    val recording = vm.state?.recording == true
-    val pending = vm.recordPending
-    val enabled = vm.connection is Connection.Connected && !pending
     val lit = vm.connection is Connection.Connected
-    val inner by animateDpAsState(if (recording) 28.dp else 56.dp, label = "record")
-    val corner by animateDpAsState(if (recording) 6.dp else 28.dp, label = "corner")
+    val recording = vm.recording.takeIf { lit }
+    val waiting = lit && (vm.recordPending || recording == null)
+    val inner by animateDpAsState(if (recording == true) 28.dp else 56.dp, label = "record")
+    val corner by animateDpAsState(if (recording == true) 6.dp else 28.dp, label = "corner")
     Box(
         Modifier.size(72.dp).clip(CircleShape)
-            .clickable(enabled = enabled, onClickLabel = if (recording) "Stop recording" else "Start recording") {
+            .clickable(enabled = lit && !waiting, onClickLabel = if (recording == true) "Stop recording" else "Start recording") {
                 vm.toggleRecording()
             },
         contentAlignment = Alignment.Center,
     ) {
-        if (pending) {
+        if (waiting) {
             CircularProgressIndicator(Modifier.matchParentSize(), color = Color.White, strokeWidth = 4.dp)
         } else {
             Box(Modifier.matchParentSize().border(4.dp, if (lit) Color.White else Color.Gray, CircleShape))
         }
-        Box(Modifier.size(inner).clip(RoundedCornerShape(corner)).background(if (lit) RecordRed else Color.DarkGray))
+        val pulse = if (recording == true) {
+            rememberInfiniteTransition(label = "recording").animateFloat(
+                1f, 0.3f, infiniteRepeatable(tween(800), RepeatMode.Reverse), label = "pulse",
+            )
+        } else {
+            null
+        }
+        // Neither shape until the camera has said which it is.
+        if (!lit || recording != null) {
+            Box(
+                Modifier.size(inner).graphicsLayer { alpha = pulse?.value ?: 1f }
+                    .clip(RoundedCornerShape(corner)).background(if (lit) RecordRed else Color.DarkGray),
+            )
+        }
     }
 }
 
