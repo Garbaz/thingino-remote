@@ -1,0 +1,6 @@
+- The record button shows only what the camera reports, and reacts faster
+- Recordings by day, with previous and next; the next one plays by itself
+- Select recordings or whole days to download or delete
+- Optionally show, play and download the clips of a continuous recording as one
+- Downloads are faster, go on in the background and after a lost connection
+- Tells when the camera uses another value than the one you set
