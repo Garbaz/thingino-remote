@@ -66,7 +66,11 @@ class CameraApi(val http: Http) {
     private fun json(method: String, path: String, body: JSONObject? = null, readTimeoutMs: Int = 15_000): JSONObject {
         val bytes = http.request(method, path, body?.toString()?.toByteArray(), readTimeoutMs = readTimeoutMs)
         val text = bytes.toString(Charsets.UTF_8).trim()
-        if (text.isEmpty()) return JSONObject()
+        if (text.isEmpty()) {
+            // A command may have nothing to say; asked for something, that is no answer.
+            if (method != "GET") return JSONObject()
+            throw NoDataException(path).also { AppLog.warn(it.message.orEmpty()) }
+        }
         return try {
             JSONObject(text)
         } catch (e: org.json.JSONException) {
@@ -116,6 +120,21 @@ class CameraApi(val http: Http) {
         // Some take the camera long, such as 16 s for the microphone.
         val answer = json("PATCH", agent("/settings/$path"), JSONObject().put(key, value), readTimeoutMs = 60_000)
         return answer.optJSONArray("restart_required")?.let { it.length() > 0 } == true
+    }
+
+    /**
+     * A microphone setting such as "mic_gain", which prudynt's agent leaves out, but not its raw [config];
+     * null where the camera has none.
+     */
+    fun micSetting(config: JSONObject?, key: String): Int? {
+        val prudynt = config?.optJSONObject("backend")?.optJSONObject("raw")?.optJSONObject("audio")
+        return ((if (prudynt?.has(key) == true) prudynt.opt(key) else setting("audio/${key.replace('_', '-')}", key)) as? Number)?.toInt()
+    }
+
+    /** Changes a setting prudynt's agent leaves out, as the web interface's audio page does; it counts at once. */
+    fun setPrudyntAudio(key: String, value: Any) {
+        val body = JSONObject().put("audio", JSONObject().put(key, value)).toString().toByteArray()
+        http.request("POST", "/x/json-prudynt-proxy.cgi?upstream_path=" + enc("/api/v1/config"), body, headers = mapOf("X-API-Key" to http.token))
     }
 
     /** The image sensor's size and frame rate, from the kernel; null if it does not tell. */

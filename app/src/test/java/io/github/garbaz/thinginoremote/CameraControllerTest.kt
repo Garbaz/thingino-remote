@@ -373,6 +373,35 @@ class CameraControllerTest {
     }
 
     @Test
+    fun anEmptyAnswerSaysNothing() {
+        controller.saveCamera(null, camera { if ("/state" in it) "" else normal(it) }, "key")
+        until("settings") { controller.config != null }
+        assertNull(controller.state)
+        assertTrue(controller.message.orEmpty().startsWith("State"))
+    }
+
+    @Test
+    fun prudyntTakesMicrophoneSettingsFromItsOwnPage() {
+        var gain = 25
+        val sent = java.util.Collections.synchronizedList(mutableListOf<String>())
+        controller.saveCamera(null, camera {
+            when {
+                it.startsWith("POST") && "json-prudynt-proxy" in it -> { sent += it; gain = 9; "{}" }
+                "/config" in it -> """{"backend":{"name":"prudynt","raw":{"audio":{"mic_gain":$gain}}}}"""
+                else -> normal(it)
+            }
+        }, "key")
+        until("gain") { controller.micGain == 25 }
+        controller.change(CameraController.MIC_GAIN, 9, 25)
+        controller.applyChanges()
+        until("applied") { controller.changes.isEmpty() && !controller.applying }
+        assertEquals(1, sent.size)
+        assertEquals(9, controller.micGain)
+        assertNull(controller.noiseSuppression)
+        assertNull(controller.message)
+    }
+
+    @Test
     fun sizesFitTheSensor() {
         controller.saveCamera(null, camera {
             when {

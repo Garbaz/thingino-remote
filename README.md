@@ -12,14 +12,14 @@ cameras, over the local network.
 **This is an unofficial project, not affiliated with Thingino.**
 
 - **Live preview** of the camera's video stream, with sound if you like
-- **Pan and tilt**, for cameras with motors: draw an arrow to where the camera should look, use it like a joystick, or
-  tap arrows; positions can be saved as presets
+- **Pan and tilt**, for cameras with motors: tap where the camera should look or draw an arrow, use it like a joystick,
+  or tap arrows; positions can be saved as presets
 - **Recordings**: start and stop them, play them from the camera's storage, or download them to the phone. Clips the
   camera split a recording into can be shown, played and downloaded as one.
 - **Snapshots** at the camera's full resolution, to save or share
 - **Camera settings**: recording quality, recording on boot or on motion, microphone, day/night mode, privacy
-  screen and picture
-- **Several cameras**: save them and switch between them
+  screen, exposure, white balance and picture
+- **Several cameras**: find them on the network, save them and switch between them
 
 ## Install
 

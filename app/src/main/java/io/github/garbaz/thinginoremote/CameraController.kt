@@ -104,6 +104,8 @@ class CameraController(private val app: Application) {
 
     /** Settings [config] leaves out; null where the camera has none. */
     var micEnabled by mutableStateOf<Boolean?>(null); private set
+    var micGain by mutableStateOf<Int?>(null); private set
+    var noiseSuppression by mutableStateOf<Int?>(null); private set
     var motionSensitivity by mutableStateOf<Int?>(null); private set
     var recordOnMotion by mutableStateOf<Boolean?>(null); private set
 
@@ -221,7 +223,7 @@ class CameraController(private val app: Application) {
         leave(next)
         reportedRoot = null
         state = null; recording = null; expected = emptyMap(); position = null; motors = null; presets = emptyList(); config = null; recorder = null
-        micEnabled = null; motionSensitivity = null; recordOnMotion = null; sensor = null
+        micEnabled = null; micGain = null; noiseSuppression = null; motionSensitivity = null; recordOnMotion = null; sensor = null
         restartNeeded = false; takingSnapshot = false
         previewUri = null; previewKnown = false
         if (camera == null) {
@@ -385,6 +387,8 @@ class CameraController(private val app: Application) {
 
     private suspend fun loadSingleSettings(api: CameraApi) {
         micEnabled = part("Microphone") { api.setting("audio/mic-enabled", "mic_enabled") as? Boolean }
+        micGain = part("Microphone gain") { api.micSetting(config, "mic_gain") }
+        noiseSuppression = part("Noise suppression") { api.micSetting(config, "mic_noise_suppression") }
         if (config?.has("motion") == true) {
             recordOnMotion = part("Record on motion") { api.recordsOnMotion() }
             motionSensitivity = part("Motion detection") { (api.setting("motion/sensitivity", "sensitivity") as? Number)?.toInt() }
@@ -680,6 +684,8 @@ class CameraController(private val app: Application) {
             path == DAY_NIGHT -> config?.optJSONObject("daynight")?.opt("force_mode")
             path == "motion/sensitivity" -> motionSensitivity
             path == "audio/mic-enabled" -> micEnabled
+            path == MIC_GAIN -> micGain
+            path == NOISE_SUPPRESSION -> noiseSuppression
             path.startsWith(RECORDER) -> video?.opt(path.removePrefix(RECORDER))
             section == "streams" -> config?.optJSONArray("streams").objects()
                 .firstOrNull { it.optInt("id").toString() == path.split('/')[1] }?.opt(name)
@@ -689,6 +695,10 @@ class CameraController(private val app: Application) {
 
     private fun settingName(path: String) = when (val name = path.substringAfterLast('/').replace('-', ' ').replace('_', ' ')) {
         "fps" -> "Frame rate"
+        "ae compensation" -> "Exposure"
+        "core wb mode" -> "White balance"
+        "mic gain" -> "Microphone gain"
+        "mic noise suppression" -> "Noise suppression"
         else -> name.replaceFirstChar(Char::uppercase)
     }
 
@@ -706,6 +716,11 @@ class CameraController(private val app: Application) {
                 val template = video?.optString("filename")?.ifBlank { null } ?: "%Y-%m-%d/%H/%H-%M-%S"
                 // Neither streamer detects anything before a restart if it started with the detection off.
                 return api.setRecordOnMotion(value as Boolean, mount, folder, template)
+            }
+            MIC_GAIN, NOISE_SUPPRESSION -> {
+                val key = path.substringAfterLast('/').replace('-', '_')
+                if (!prudynt) return api.setSetting(path, key, value)
+                api.setPrudyntAudio(key, value)
             }
             else -> {
                 if (path == RECORD_ON_BOOT && value == true) api.setSetting("storage/channel", "channel", MAIN_STREAM)
@@ -892,6 +907,8 @@ class CameraController(private val app: Application) {
         /** Paths for [change] that are not the agent's. */
         const val DAY_NIGHT = "day/night"
         const val PRIVACY = "privacy screen"
+        const val MIC_GAIN = "audio/mic-gain"
+        const val NOISE_SUPPRESSION = "audio/mic-noise-suppression"
         const val RECORD_ON_MOTION = "motion/record on motion"
         const val RECORDER = "recorder/"
 

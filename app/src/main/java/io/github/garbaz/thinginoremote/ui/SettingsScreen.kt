@@ -43,6 +43,10 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenu
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -102,7 +106,9 @@ import com.mikepenz.aboutlibraries.ui.compose.m3.LibrariesContainer
 import com.mikepenz.aboutlibraries.ui.compose.variant.LibraryDetailMode
 import io.github.garbaz.thinginoremote.AppLog
 import io.github.garbaz.thinginoremote.CameraController
+import io.github.garbaz.thinginoremote.CameraFinder
 import io.github.garbaz.thinginoremote.Connection
+import io.github.garbaz.thinginoremote.FoundCamera
 import io.github.garbaz.thinginoremote.LocalNetwork
 import io.github.garbaz.thinginoremote.PanControl
 import io.github.garbaz.thinginoremote.R
@@ -114,8 +120,13 @@ import io.github.garbaz.thinginoremote.optStringOrNull
 import java.math.BigDecimal
 import java.math.RoundingMode
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+
+private val WHITE_BALANCE = listOf(
+    "Auto", "Manual", "Daylight", "Cloudy", "Incandescent", "Fluorescent", "Twilight", "Shade", "Warm fluorescent", "Custom",
+)
 
 /** The pages the settings lead to. */
 private sealed interface SubPage {
@@ -288,13 +299,7 @@ private fun CameraDialog(vm: CameraController, camera: SavedCamera?, onDismiss: 
         },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                OutlinedTextField(
-                    address, { address = it },
-                    label = { Text("Address") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                AddressField(vm, address, saved = camera?.host) { address = it }
                 OutlinedSecureTextField(
                     keyField,
                     label = { Text("API key") },
@@ -327,6 +332,60 @@ private fun CameraDialog(vm: CameraController, camera: SavedCamera?, onDismiss: 
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
+}
+
+/** The address, to type or to choose from the cameras found on the network which are not saved already. */
+@Composable
+private fun AddressField(vm: CameraController, address: String, saved: String?, onChange: (String) -> Unit) {
+    val context = LocalContext.current
+    var allowed by remember { mutableStateOf(LocalNetwork.allowed(context)) }
+    val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        vm.onLocalNetworkAccess(it)
+        allowed = it
+    }
+    LaunchedEffect(Unit) { if (!allowed) request.launch(LocalNetwork.PERMISSION) }
+    // Null while there is nothing to wait for.
+    var found by remember { mutableStateOf<List<FoundCamera>?>(null) }
+    LaunchedEffect(allowed) {
+        if (!allowed) return@LaunchedEffect
+        found = emptyList()
+        CameraFinder.cameras(context).onCompletion { found = null }.collect { found = it }
+    }
+    val others = vm.cameras.all.map { it.host } - saved
+    val choices = found.orEmpty().filter { it.address !in others }
+    var open by remember { mutableStateOf(false) }
+    ExposedDropdownMenuBox(open && choices.isNotEmpty(), onExpandedChange = { open = it }) {
+        OutlinedTextField(
+            address, onChange,
+            label = { Text("Address") },
+            singleLine = true,
+            trailingIcon = {
+                when {
+                    choices.isNotEmpty() -> ExposedDropdownMenuDefaults.TrailingIcon(
+                        open, Modifier.menuAnchor(ExposedDropdownMenuAnchorType.SecondaryEditable),
+                    )
+                    found != null -> CircularProgressIndicator(
+                        Modifier.size(24.dp).semantics { contentDescription = "Looking for cameras" }, strokeWidth = 2.dp,
+                    )
+                }
+            },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
+            modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryEditable),
+        )
+        ExposedDropdownMenu(open && choices.isNotEmpty(), onDismissRequest = { open = false }) {
+            choices.forEach {
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(it.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            OneLine(it.address, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    },
+                    onClick = { onChange(it.address); open = false },
+                )
+            }
+        }
+    }
 }
 
 /** Sends the changed settings to the camera; there only while some are. */
@@ -374,6 +433,7 @@ private fun RecordingSection(vm: CameraController) {
     QualitySettings(vm)
     vm.micEnabled?.let {
         Toggle(vm, "Microphone", "Turn it off for recordings without sound. The live view is then silent as well.", "audio/mic-enabled", it)
+        if (vm.chosen("audio/mic-enabled", it)) MicrophoneSettings(vm)
     }
     if (recorder.has("autostart")) Toggle(
         vm, "Start recording on boot",
@@ -399,6 +459,22 @@ private fun RecordingSection(vm: CameraController) {
         }
     }
     if (video != null) StorageSettings(vm, video)
+}
+
+@Composable
+private fun MicrophoneSettings(vm: CameraController) {
+    vm.micGain?.let {
+        Steps(vm, "Microphone gain", "Further right, the recorded sound is louder, and so is its noise.", CameraController.MIC_GAIN, it, 0..31, marks = false)
+    }
+    vm.noiseSuppression?.let { current ->
+        Setting("Noise suppression", "Lowers steady noise in the sound. Higher takes away more, but speech may sound less natural.", below = {
+            Choice(
+                options = listOf(0, 1, 2, 3),
+                selected = vm.chosen(CameraController.NOISE_SUPPRESSION, current),
+                label = { if (it == 0) "Off" else "$it" },
+            ) { vm.change(CameraController.NOISE_SUPPRESSION, it, current) }
+        })
+    }
 }
 
 /** Where prudynt's recorder saves, and its storage manager. */
@@ -441,14 +517,26 @@ private fun MotionSensitivity(vm: CameraController) {
     // The ranges of the two streamers; raptor reports nothing while its default, 3, is in use.
     val raptor = vm.config?.optJSONObject("backend")?.optString("name") == "raptor"
     val current = vm.motionSensitivity ?: if (raptor) 3 else return
-    val path = "motion/sensitivity"
+    Steps(
+        vm, "Motion sensitivity", "Further right, smaller movements are enough. Lower it if the camera records for no reason.",
+        "motion/sensitivity", current, if (raptor) 0..4 else 1..8,
+    )
+}
+
+/** A slider over the whole numbers in [range], with [marks] at each if they are few. */
+@Composable
+private fun Steps(
+    vm: CameraController, label: String, info: String, path: String, current: Int, range: IntRange, marks: Boolean = true,
+) {
     val chosen = vm.chosen(path, current)
-    val range = if (raptor) 0..4 else 1..8
     val slider = remember(range) {
-        SliderState(chosen.toFloat(), steps = range.last - range.first - 1, trackRange = range.first.toFloat()..range.last.toFloat())
+        SliderState(
+            chosen.toFloat(), steps = if (marks) range.last - range.first - 1 else 0,
+            trackRange = range.first.toFloat()..range.last.toFloat(),
+        )
     }
     LaunchedEffect(chosen) { slider.value = chosen.toFloat() }
-    Setting("Motion sensitivity", "Further right, smaller movements are enough. Lower it if the camera records for no reason.", below = {
+    Setting(label, info, below = {
         Slider(
             slider, { slider.value = it },
             enabled = LocalEnabled.current,
@@ -563,8 +651,20 @@ private fun ImageSection(vm: CameraController, config: JSONObject) {
         "contrast" to "Contrast",
         "saturation" to "Saturation",
         "sharpness" to "Sharpness",
+        "ae_compensation" to "Exposure",
     )) {
-        if (image.has(key)) Level(vm, label, "image/$key", image.optInt(key, 128))
+        if (image.has(key)) Level(vm, label, "image/${key.replace('_', '-')}", image.optInt(key, 128))
+    }
+    if (image.has("core_wb_mode")) {
+        val current = image.optInt("core_wb_mode")
+        Setting("White balance", "Choose the kind of light if white things look coloured. Auto adapts by itself.") {
+            ValueMenu(
+                // The camera's numbers 1 and 9 stand for gains set by hand, which the web interface has.
+                options = ((0..8) - 1 + current).distinct().sorted(),
+                selected = vm.chosen("image/core-wb-mode", current),
+                text = { WHITE_BALANCE.getOrElse(it) { _ -> "$it" } },
+            ) { vm.change("image/core-wb-mode", it, current) }
+        }
     }
     if (image.has("hflip")) Toggle(vm, "Flip horizontally", null, "image/hflip", image.optBoolean("hflip"))
     if (image.has("vflip")) Toggle(vm, "Flip vertically", "For a camera that hangs upside down, turn on both flips.", "image/vflip", image.optBoolean("vflip"))
@@ -596,7 +696,7 @@ private fun AppSection(vm: CameraController) {
     Setting(
         "Pan and tilt controls",
         "Arrows: tap an arrow to move one step, hold it to keep moving.\n\n" +
-            "Aim: draw an arrow on the picture. When you let go, the camera turns until what is at the arrow's tip is where the arrow began.\n\n" +
+            "Aim: draw an arrow on the picture. When you let go, the camera turns until what is at the arrow's tip is where the arrow began. A tap turns the camera until that point is in the middle.\n\n" +
             "Joystick: drag and hold; the camera turns that way until you let go, faster the further you drag." +
             if (joystick) "" else " This camera's firmware cannot do that: it takes Thingino with kernel 7.",
         below = {

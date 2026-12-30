@@ -32,7 +32,7 @@ class HttpStream(val code: Int, val headers: Map<String, String>, val body: Inpu
  * lines leniently. HTTP/1.0 also keeps the body unchunked: the camera closes the connection after it.
  * The API key goes in the query as token=, since the web server does not pass on X-API-Key.
  */
-class Http(val host: String, private val token: String) {
+class Http(val host: String, val token: String) {
     fun url(path: String) = "http://$host${withToken(path)}"
 
     fun withToken(path: String) =
@@ -99,19 +99,20 @@ class Http(val host: String, private val token: String) {
     /** The whole body; throws [HttpException] for a status other than 2xx. */
     fun request(
         method: String, path: String, body: ByteArray? = null, contentType: String? = null, readTimeoutMs: Int = 15_000,
+        headers: Map<String, String> = emptyMap(),
     ): ByteArray {
         requests.incrementAndGet()
         try {
-            return exchange(method, path, body, contentType, readTimeoutMs)
+            return exchange(method, path, body, contentType, readTimeoutMs, headers)
         } finally {
             requests.decrementAndGet()
         }
     }
 
     private fun exchange(
-        method: String, path: String, body: ByteArray?, contentType: String?, readTimeoutMs: Int,
+        method: String, path: String, body: ByteArray?, contentType: String?, readTimeoutMs: Int, headers: Map<String, String>,
     ): ByteArray =
-        open(method, path, body, contentType, readTimeoutMs = readTimeoutMs).use { response ->
+        open(method, path, body, contentType, headers, readTimeoutMs = readTimeoutMs).use { response ->
             val bytes = try {
                 readAll(response.body, response.contentLength)
             } catch (e: IOException) {
